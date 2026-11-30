@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 
 from chapelsound.ffmpeg_runner import probe_audio_duration
-from chapelsound.fs_utils import find_wav_files
+from chapelsound.fs_utils import format_bytes, find_wav_files
 from chapelsound.namer.models import (
     HourSlot,
     NamerConfig,
@@ -341,6 +341,14 @@ def plan_batch(
         series_index = 1
         testimony_name = "Unknown"
         status_notes: list[str] = []
+        delete_unused = False
+
+        if config.min_keep_bytes > 0 and st.st_size < config.min_keep_bytes:
+            rec_type = "D"
+            delete_unused = True
+            status_notes.append(
+                f"Auto-marked DELETE (below {format_bytes(config.min_keep_bytes)} cap)"
+            )
 
         if parsed.date_from_mtime:
             status_notes.append("Date from mtime (name did not match)")
@@ -420,7 +428,7 @@ def plan_batch(
                 description="",
                 testimony_name=testimony_name,
                 archive_immediately=False,
-                delete_unused=False,
+                delete_unused=delete_unused,
                 generated_rel_path=gen_path,
                 edited_rel_path=gen_path,
                 remembered_unused=remembered,

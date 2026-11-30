@@ -17,12 +17,14 @@ from chapelsound.config import (
     DEFAULT_NAMER_FILENAME_REGEX,
     DEFAULT_NAMER_HOUR_SLOTS,
     DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
+    DEFAULT_NAMER_MIN_KEEP_BYTES,
     DEFAULT_NAMER_TESTIMONY_MAX_SECONDS,
     DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
 )
 from chapelsound.db import LectureIndexDB
 from chapelsound.filename_regex import parse_source_filename, validate_source_regex
 from chapelsound.ffmpeg_runner import find_ffmpeg_executable
+from chapelsound.fs_utils import format_bytes, open_folder_in_file_manager
 from chapelsound.gui.tooltip import add_tooltip
 from chapelsound.models import AudioMetadata, ConversionOptions
 from chapelsound.namer.executor import execute_plan, expire_public_testimonies
@@ -87,6 +89,18 @@ def _type_display_label(rec_type: RecordingType, delete_unused: bool) -> str:
     if rec_type == "T":
         return "Testimony"
     return "Delete" if delete_unused else "Unused"
+
+
+def _format_duration(seconds: float | None) -> str:
+    """Format a duration in seconds as ``H:MM:SS`` or ``M:SS``."""
+    if seconds is None or seconds <= 0:
+        return "duration ?"
+    total = int(round(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
 
 
 class _SlotRowWidgets:
@@ -182,6 +196,18 @@ class NamerSettingsDialog(tk.Toplevel):
             value=str(
                 settings.get("namer_hour_tolerance_min", DEFAULT_NAMER_HOUR_TOLERANCE_MIN)
             )
+        )
+        try:
+            min_keep_bytes = int(
+                settings.get("namer_min_keep_bytes", DEFAULT_NAMER_MIN_KEEP_BYTES)
+            )
+        except (TypeError, ValueError):
+            min_keep_bytes = DEFAULT_NAMER_MIN_KEEP_BYTES
+        self.min_keep_mb_var = tk.StringVar(
+            value=f"{min_keep_bytes / (1024 * 1024):g}"
+        )
+        self.close_on_disconnect_var = tk.BooleanVar(
+            value=bool(settings.get("namer_close_on_source_disconnect", True))
         )
         self.autoopen_var = tk.BooleanVar(
             value=bool(settings.get("namer_autoopen_on_drive_insert", False))
@@ -324,11 +350,42 @@ class NamerSettingsDialog(tk.Toplevel):
         )
         row_idx += 1
 
+        min_keep_frame = ttk.Frame(body)
+        min_keep_frame.grid(row=row_idx, column=0, columnspan=3, sticky="ew", pady=4)
+        ttk.Label(min_keep_frame, text="Minimum keep size (MB):").pack(side=tk.LEFT)
+        min_keep_spin = ttk.Spinbox(
+            min_keep_frame,
+            from_=0,
+            to=100000,
+            increment=0.5,
+            textvariable=self.min_keep_mb_var,
+            width=8,
+        )
+        min_keep_spin.pack(side=tk.LEFT, padx=(4, 14))
+        add_tooltip(
+            min_keep_spin,
+            "Recordings smaller than this are auto-marked DELETE (default 5 MB). "
+            "Set to 0 to disable the size cap.",
+        )
+        ttk.Label(
+            min_keep_frame,
+            text="0 disables the cap.",
+            foreground="#555555",
+        ).pack(side=tk.LEFT)
+        row_idx += 1
+
         ttk.Checkbutton(
             body,
             text="Auto-open Inspection Pane when source folder/drive appears",
             variable=self.autoopen_var,
-        ).grid(row=row_idx, column=0, columnspan=3, sticky=tk.W, pady=(6, 8))
+        ).grid(row=row_idx, column=0, columnspan=3, sticky=tk.W, pady=(6, 4))
+        row_idx += 1
+
+        ttk.Checkbutton(
+            body,
+            text="Close Inspection Pane when the source folder/drive disappears",
+            variable=self.close_on_disconnect_var,
+        ).grid(row=row_idx, column=0, columnspan=3, sticky=tk.W, pady=(0, 8))
         row_idx += 1
 
         # Lecture Hour Slots editor
@@ -505,6 +562,19 @@ class NamerSettingsDialog(tk.Toplevel):
             )
             return
 
+        try:
+            min_keep_mb = float(self.min_keep_mb_var.get().strip())
+            if min_keep_mb < 0:
+                raise ValueError
+        except ValueError:
+            messagebox.showerror(
+                "Invalid Value",
+                "Minimum keep size must be a number of megabytes (0 disables the cap).",
+                parent=self,
+            )
+            return
+        min_keep_bytes = int(round(min_keep_mb * 1024 * 1024))
+
         parsed_slots: list[dict[str, object]] = []
         for idx, rw in enumerate(self._slot_rows, start=1):
             raw = {
@@ -542,9 +612,13 @@ class NamerSettingsDialog(tk.Toplevel):
             "namer_filename_regex": regex_text,
             "namer_testimony_max_seconds": max_sec,
             "namer_testimony_public_days": public_days,
+            "namer_min_keep_bytes": min_keep_bytes,
             "namer_hour_slots": parsed_slots,
             "namer_hour_tolerance_min": tolerance_min,
             "namer_autoopen_on_drive_insert": bool(self.autoopen_var.get()),
+            "namer_close_on_source_disconnect": bool(
+                self.close_on_disconnect_var.get()
+            ),
         }
         self.destroy()
         self._on_save(updated)
@@ -645,8 +719,33 @@ class _InspectionRowWidgets:
         self._owned_widgets.append(self.options_frame)
 
         # Row divider
+        details_parts = [
+            planned.recorded_at.strftime("%Y-%m-%d %H:%M"),
+            _format_duration(planned.duration_seconds),
+            format_bytes(planned.size),
+        ]
+        if planned.rec_type == "L":
+            details_parts.append(f"hour {planned.hour}")
+            details_parts.append(f"#{planned.series_index:02d}")
+        details_parts.append(str(planned.source_path))
+        self.details_label = ttk.Label(
+            table_parent,
+            text="  ·  ".join(details_parts),
+            foreground="#666666",
+            font=("TkDefaultFont", 8),
+        )
+        self.details_label.grid(
+            row=grid_row + 1,
+            column=0,
+            columnspan=8,
+            sticky="w",
+            padx=(6, 6),
+            pady=(0, 2),
+        )
+        self._owned_widgets.append(self.details_label)
+
         self.separator = ttk.Separator(table_parent, orient=tk.HORIZONTAL)
-        self.separator.grid(row=grid_row + 1, column=0, columnspan=8, sticky="ew")
+        self.separator.grid(row=grid_row + 2, column=0, columnspan=8, sticky="ew")
         self._owned_widgets.append(self.separator)
 
         self.delete_var = tk.BooleanVar(value=planned.delete_unused)
@@ -796,6 +895,8 @@ class NamerInspectionDialog(tk.Toplevel):
         self._exec_thread: threading.Thread | None = None
         self._cancel_event = threading.Event()
         self._poll_after_id: str | None = None
+        self._source_poll_after_id: str | None = None
+        self._source_available = False
         self._is_executing = False
         self._mousewheel_bound = False
 
@@ -814,6 +915,7 @@ class NamerInspectionDialog(tk.Toplevel):
         self._build_ui()
         self.protocol("WM_DELETE_WINDOW", self._handle_close)
         self.rescan()
+        self._schedule_source_poll()
 
     def _configure_grid_columns(self, frame: ttk.Frame) -> None:
         for col_idx, (min_w, weight) in enumerate(
@@ -858,6 +960,40 @@ class NamerInspectionDialog(tk.Toplevel):
         add_tooltip(
             self.rescan_btn,
             "Re-read the source folder and rebuild the plan without closing this window.",
+        )
+
+        dir_bar = ttk.Frame(outer)
+        dir_bar.pack(fill=tk.X, pady=(0, 6))
+        ttk.Label(dir_bar, text="Open:").pack(side=tk.LEFT, padx=(0, 6))
+        self.open_recordings_btn = ttk.Button(
+            dir_bar,
+            text="Recordings",
+            command=lambda: self._open_named_dir("recordings_dir"),
+        )
+        self.open_recordings_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self.open_testimony_btn = ttk.Button(
+            dir_bar,
+            text="Testimony",
+            command=lambda: self._open_named_dir("testimony_dir"),
+        )
+        self.open_testimony_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self.open_archive_btn = ttk.Button(
+            dir_bar,
+            text="Testimony Archive",
+            command=lambda: self._open_named_dir("testimony_archive_dir"),
+        )
+        self.open_archive_btn.pack(side=tk.LEFT)
+        add_tooltip(
+            self.open_recordings_btn,
+            "Open the root recordings folder where lectures and Sunday services are organised.",
+        )
+        add_tooltip(
+            self.open_testimony_btn,
+            "Open the public testimony folder (files expire after the retention period).",
+        )
+        add_tooltip(
+            self.open_archive_btn,
+            "Open the permanent testimony archive folder.",
         )
 
         # Status / warning banner
@@ -1055,6 +1191,67 @@ class NamerInspectionDialog(tk.Toplevel):
     def _current_config(self) -> NamerConfig:
         return NamerConfig.from_settings(self._get_settings())
 
+    def _open_named_dir(self, attr: str) -> None:
+        config = self._current_config()
+        path = getattr(config, attr, None)
+        if path is None:
+            messagebox.showinfo(
+                "Folder Not Configured",
+                "Set this folder in Auto Namer Settings… first.",
+                parent=self,
+            )
+            return
+        if not path.is_dir():
+            messagebox.showinfo(
+                "Folder Unavailable",
+                f"This folder is not available right now:\n{path}",
+                parent=self,
+            )
+            return
+        try:
+            open_folder_in_file_manager(path)
+        except Exception as exc:
+            messagebox.showerror(
+                "Could Not Open Folder", f"Could not open {path}:\n{exc}", parent=self
+            )
+
+    def _schedule_source_poll(self) -> None:
+        if not self.winfo_exists():
+            return
+        self._source_poll_after_id = self.after(3000, self._poll_source_availability)
+
+    def _poll_source_availability(self) -> None:
+        self._source_poll_after_id = None
+        if not self.winfo_exists():
+            return
+
+        config = self._current_config()
+        available = config.source_dir is not None and config.source_dir.is_dir()
+        was_available = self._source_available
+        self._source_available = available
+
+        if was_available and not available:
+            self.logger.warning(
+                "Auto Namer source directory disappeared: %s", config.source_dir
+            )
+            if config.close_on_source_disconnect and not self._is_executing:
+                messagebox.showwarning(
+                    "Source Disconnected",
+                    "The source folder or drive is no longer available. "
+                    "Closing the Auto Namer.",
+                    parent=self,
+                )
+                self._handle_close()
+                return
+            self._refresh_banner_warnings(
+                "Source folder/drive is no longer available."
+            )
+        elif available and not was_available:
+            self._refresh_banner_warnings()
+
+        self._update_confirm_state()
+        self._schedule_source_poll()
+
     def rescan(self) -> None:
         if self._is_executing:
             return
@@ -1062,6 +1259,9 @@ class NamerInspectionDialog(tk.Toplevel):
         config = self._current_config()
         src_display = str(config.source_dir) if config.source_dir else "(Not configured)"
         self.source_label_var.set(f"Source: {src_display}")
+        self._source_available = (
+            config.source_dir is not None and config.source_dir.is_dir()
+        )
 
         for rw in self.row_widgets:
             rw.destroy()
@@ -1097,7 +1297,7 @@ class NamerInspectionDialog(tk.Toplevel):
         for idx, planned in enumerate(self.rows):
             rw = _InspectionRowWidgets(
                 self.rows_container,
-                idx * 2,
+                idx * 3,
                 idx,
                 planned,
                 self.available_series,
@@ -1159,6 +1359,7 @@ class NamerInspectionDialog(tk.Toplevel):
             not self._is_executing
             and bool(self.rows)
             and not self.duplicate_indices
+            and self._source_available
         )
         self.confirm_btn.configure(state=tk.NORMAL if can_confirm else tk.DISABLED)
 
@@ -1529,6 +1730,11 @@ class NamerInspectionDialog(tk.Toplevel):
             with contextlib.suppress(Exception):
                 self.after_cancel(self._poll_after_id)
             self._poll_after_id = None
+
+        if self._source_poll_after_id is not None:
+            with contextlib.suppress(Exception):
+                self.after_cancel(self._source_poll_after_id)
+            self._source_poll_after_id = None
 
         self._unbind_mousewheel(None)  # type: ignore[arg-type]
         if self._on_close_cb is not None:

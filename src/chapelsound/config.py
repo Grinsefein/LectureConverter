@@ -127,6 +127,7 @@ TRANSCRIPTION_MODELS: tuple[str, ...] = ("tiny", "base", "small")
 DEFAULT_NAMER_FILENAME_REGEX = r"^REC(?P<date>\d{8})[_-]?(?P<time>\d{6})\.wav$"
 DEFAULT_NAMER_TESTIMONY_MAX_SECONDS = 900
 DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS = 30
+DEFAULT_NAMER_MIN_KEEP_BYTES = 5 * 1024 * 1024
 DEFAULT_NAMER_HOUR_TOLERANCE_MIN = 20
 DEFAULT_NAMER_HOUR_SLOTS: tuple[dict[str, object], ...] = (
     {"hour": 1, "alt_hour": None, "start": "09:30", "end": "10:20"},
@@ -690,6 +691,8 @@ def default_settings() -> dict[str, object]:
         "namer_filename_regex": DEFAULT_NAMER_FILENAME_REGEX,
         "namer_testimony_max_seconds": DEFAULT_NAMER_TESTIMONY_MAX_SECONDS,
         "namer_testimony_public_days": DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
+        "namer_min_keep_bytes": DEFAULT_NAMER_MIN_KEEP_BYTES,
+        "namer_close_on_source_disconnect": True,
         "namer_hour_slots": [dict(item) for item in DEFAULT_NAMER_HOUR_SLOTS],
         "namer_hour_tolerance_min": DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
         "namer_autoopen_on_drive_insert": False,
@@ -877,6 +880,15 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
                 DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
                 0,
                 36500,
+            ),
+            "namer_min_keep_bytes": _safe_int(
+                "namer_min_keep_bytes",
+                DEFAULT_NAMER_MIN_KEEP_BYTES,
+                0,
+                10**12,
+            ),
+            "namer_close_on_source_disconnect": bool(
+                data.get("namer_close_on_source_disconnect", True)
             ),
             "namer_hour_slots": _validate_namer_hour_slots(
                 data.get("namer_hour_slots")

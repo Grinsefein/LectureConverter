@@ -53,6 +53,7 @@ class TestNamerExecutor(unittest.TestCase):
                 recordings_dir=rec,
                 testimony_dir=pub_t,
                 testimony_archive_dir=arch_t,
+                min_keep_bytes=0,
             )
             durations = {
                 f_lec: 2400.0,
@@ -134,7 +135,9 @@ class TestNamerExecutor(unittest.TestCase):
             src.mkdir()
             wav = src / "REC20260102_093000.wav"
             wav.write_bytes(b"important-original-wav")
-            cfg = NamerConfig(source_dir=src, recordings_dir=rec)
+            cfg = NamerConfig(
+                source_dir=src, recordings_dir=rec, min_keep_bytes=0
+            )
             rows, _, _ = plan_batch(cfg, duration_provider=lambda _p: 2400.0)
 
             with mock.patch(
@@ -347,6 +350,8 @@ class TestNamerExecutor(unittest.TestCase):
                     "namer_testimony_max_seconds": -5,
                     "namer_testimony_public_days": 45,
                     "namer_hour_tolerance_min": "not-an-int",
+                    "namer_min_keep_bytes": -1,
+                    "namer_close_on_source_disconnect": false,
                     "namer_hour_slots": [{"hour": 0, "start": "bad", "end": "10:00"}],
                     "namer_autoopen_on_drive_insert": true
                 }""",
@@ -360,3 +365,5 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertEqual(loaded["namer_hour_tolerance_min"], 20)
             self.assertEqual(len(loaded["namer_hour_slots"]), 7)  # type: ignore[arg-type]
             self.assertTrue(loaded["namer_autoopen_on_drive_insert"])
+            self.assertEqual(loaded["namer_min_keep_bytes"], 0)
+            self.assertFalse(loaded["namer_close_on_source_disconnect"])

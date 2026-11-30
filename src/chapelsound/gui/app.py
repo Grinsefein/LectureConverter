@@ -19,6 +19,7 @@ from chapelsound.config import (
     APP_DIR,
     CHANNEL_CHOICES,
     CHANNEL_TO_LABEL,
+    DEFAULT_NAMER_MIN_KEEP_BYTES,
     DEFAULT_OUTPUT_FORMAT,
     DEFAULT_WORKERS,
     FFMPEG_PRESETS,
@@ -271,6 +272,7 @@ class LectureConverterApp:
         self._update_heading_indicators()
         self._refresh_set_selector()
         self._apply_mode_visibility(initial=True)
+        self._bind_main_mousewheel()
         initial_format = self._current_format()
         self.format_description_var.set(initial_format.description)
         self.quality_label.configure(text=f"{initial_format.quality_label}:")
@@ -336,8 +338,25 @@ class LectureConverterApp:
         menubar.add_cascade(label="Help", menu=help_menu)
         self.root.configure(menu=menubar)
 
-        self.main_frame = ttk.Frame(self.root, padding=12)
-        self.main_frame.pack(fill=tk.BOTH, expand=True)
+        self._main_canvas = tk.Canvas(
+            self.root,
+            highlightthickness=0,
+            borderwidth=0,
+            background=self.root.cget("background"),
+        )
+        self._main_vsb = ttk.Scrollbar(
+            self.root, orient=tk.VERTICAL, command=self._main_canvas.yview
+        )
+        self._main_canvas.configure(yscrollcommand=self._main_vsb.set)
+        self._main_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._main_vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.main_frame = ttk.Frame(self._main_canvas, padding=12)
+        self._main_window_id = self._main_canvas.create_window(
+            (0, 0), window=self.main_frame, anchor="nw"
+        )
+        self.main_frame.bind("<Configure>", self._on_main_frame_configure)
+        self._main_canvas.bind("<Configure>", self._on_main_canvas_configure)
 
         # --- Top Mode Header ---
         top_bar = ttk.Frame(self.main_frame)
@@ -1131,6 +1150,69 @@ class LectureConverterApp:
             self.tree.tag_configure("missing", foreground="#b00020")
             self.tree.tag_configure("moved", foreground="#6e7781")
 
+    def _on_main_frame_configure(self, _event: tk.Event | None = None) -> None:
+        self._sync_main_window_size()
+
+    def _on_main_canvas_configure(self, _event: tk.Event) -> None:
+        self._sync_main_window_size()
+
+    def _sync_main_window_size(self) -> None:
+        width = max(1, self._main_canvas.winfo_width())
+        available_h = max(1, self._main_canvas.winfo_height())
+        needed_h = max(1, self.main_frame.winfo_reqheight())
+        height = max(available_h, needed_h)
+        if (width, height) != getattr(self, "_main_item_size", None):
+            self._main_item_size = (width, height)
+            self._main_canvas.itemconfigure(
+                self._main_window_id, width=width, height=height
+            )
+        self._main_canvas.configure(scrollregion=(0, 0, width, height))
+        self._update_main_scrollbar()
+
+    def _update_main_scrollbar(self) -> None:
+        needed = self.main_frame.winfo_reqheight()
+        available = self._main_canvas.winfo_height()
+        if needed > available + 1:
+            if not self._main_vsb.winfo_ismapped():
+                self._main_vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        else:
+            if self._main_vsb.winfo_ismapped():
+                self._main_vsb.pack_forget()
+                self._main_canvas.yview_moveto(0)
+
+    def _bind_main_mousewheel(self) -> None:
+        def walk(widget: tk.Misc) -> None:
+            widget.bind("<MouseWheel>", self._on_main_mousewheel, add="+")
+            widget.bind("<Button-4>", self._on_main_mousewheel, add="+")
+            widget.bind("<Button-5>", self._on_main_mousewheel, add="+")
+            for child in widget.winfo_children():
+                walk(child)
+
+        walk(self.main_frame)
+
+    def _on_main_mousewheel(self, event: tk.Event) -> None:
+        if not self._main_vsb.winfo_ismapped():
+            return
+        try:
+            widget_class = event.widget.winfo_class()
+        except Exception:
+            return
+        if widget_class in {"Treeview", "Text", "Listbox"}:
+            return
+        if getattr(event, "num", None) == 4:
+            self._main_canvas.yview_scroll(-1, "units")
+            return
+        if getattr(event, "num", None) == 5:
+            self._main_canvas.yview_scroll(1, "units")
+            return
+        delta = getattr(event, "delta", 0)
+        if not delta:
+            return
+        step = -1 if delta > 0 else 1
+        if abs(delta) >= 120:
+            step = int(-delta / 120)
+        self._main_canvas.yview_scroll(step, "units")
+
     @staticmethod
     def _geometry_size(geometry: str) -> tuple[int, int, str]:
         match = re.match(r"^(\d+)x(\d+)([+-]\d+[+-]\d+)?", geometry or "")
@@ -1144,9 +1226,12 @@ class LectureConverterApp:
         required_w = max(620, self.main_frame.winfo_reqwidth())
         required_h = max(340, self.main_frame.winfo_reqheight())
         saved_w, saved_h, suffix = self._geometry_size(self._simple_geometry)
-        width = max(required_w, saved_w)
-        height = max(required_h, saved_h)
+        max_w = max(620, self.root.winfo_screenwidth() - 80)
+        max_h = max(340, self.root.winfo_screenheight() - 120)
+        width = min(max(required_w, saved_w), max_w)
+        height = min(max(required_h, saved_h), max_h)
         self.root.geometry(f"{width}x{height}{suffix}")
+        self.root.after_idle(self._sync_main_window_size)
 
     def _apply_mode_visibility(self, initial: bool = False) -> None:
         adv = self.advanced_mode_var.get()
@@ -1177,7 +1262,15 @@ class LectureConverterApp:
             self.paths_frame.configure(text="1. Source & Output")
             self.ctrl_frame.configure(text="2. Preset & Conversion")
             self.root.minsize(1040, 720)
-            self.root.geometry(self._advanced_geometry)
+            adv_w, adv_h, adv_suffix = self._geometry_size(self._advanced_geometry)
+            max_w = max(1040, self.root.winfo_screenwidth() - 80)
+            max_h = max(720, self.root.winfo_screenheight() - 120)
+            if adv_w and adv_h:
+                self.root.geometry(
+                    f"{min(adv_w, max_w)}x{min(adv_h, max_h)}{adv_suffix}"
+                )
+            else:
+                self.root.geometry(self._advanced_geometry)
         else:
             self.src_browse_file_btn.pack_forget()
             self.src_browse_files_btn.pack_forget()
@@ -1198,6 +1291,7 @@ class LectureConverterApp:
             self.ctrl_frame.configure(text="2. Convert")
             self._apply_simple_geometry()
         self._update_simple_browse()
+        self.root.after_idle(self._sync_main_window_size)
 
     def _on_toggle_advanced_mode(self) -> None:
         self._apply_mode_visibility(initial=False)
@@ -1931,6 +2025,12 @@ class LectureConverterApp:
             ),
             "namer_testimony_public_days": self.settings.get(
                 "namer_testimony_public_days", 30
+            ),
+            "namer_min_keep_bytes": self.settings.get(
+                "namer_min_keep_bytes", DEFAULT_NAMER_MIN_KEEP_BYTES
+            ),
+            "namer_close_on_source_disconnect": bool(
+                self.settings.get("namer_close_on_source_disconnect", True)
             ),
             "namer_hour_slots": self.settings.get("namer_hour_slots", []),
             "namer_hour_tolerance_min": self.settings.get(

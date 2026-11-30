@@ -11,6 +11,7 @@ from chapelsound.config import (
     DEFAULT_NAMER_FILENAME_REGEX,
     DEFAULT_NAMER_HOUR_SLOTS,
     DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
+    DEFAULT_NAMER_MIN_KEEP_BYTES,
     DEFAULT_NAMER_TESTIMONY_MAX_SECONDS,
     DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
 )
@@ -116,6 +117,8 @@ class NamerConfig:
     filename_regex: str = DEFAULT_NAMER_FILENAME_REGEX
     testimony_max_seconds: int = DEFAULT_NAMER_TESTIMONY_MAX_SECONDS
     testimony_public_days: int = DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS
+    min_keep_bytes: int = DEFAULT_NAMER_MIN_KEEP_BYTES
+    close_on_source_disconnect: bool = True
     hour_slots: tuple[HourSlot, ...] = field(default_factory=default_hour_slots)
     hour_tolerance_min: int = DEFAULT_NAMER_HOUR_TOLERANCE_MIN
     autoopen_on_drive_insert: bool = False
@@ -158,6 +161,14 @@ class NamerConfig:
                 settings.get(
                     "namer_testimony_public_days", DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS
                 )  # type: ignore[arg-type]
+            ),
+            min_keep_bytes=int(
+                settings.get(
+                    "namer_min_keep_bytes", DEFAULT_NAMER_MIN_KEEP_BYTES
+                )  # type: ignore[arg-type]
+            ),
+            close_on_source_disconnect=bool(
+                settings.get("namer_close_on_source_disconnect", True)
             ),
             hour_slots=tuple(slots),
             hour_tolerance_min=int(

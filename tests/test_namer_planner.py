@@ -191,6 +191,7 @@ class TestNamerPlanner(unittest.TestCase):
                 recordings_dir=rec,
                 testimony_dir=pub_t,
                 testimony_archive_dir=arch_t,
+                min_keep_bytes=0,
             )
             rows, avail_series, idx = plan_batch(
                 cfg,
@@ -252,6 +253,7 @@ class TestNamerPlanner(unittest.TestCase):
                 recordings_dir=rec,
                 testimony_dir=root / "public",
                 testimony_archive_dir=root / "archive",
+                min_keep_bytes=0,
             )
             rows, available, _idx = plan_batch(
                 cfg,
@@ -265,3 +267,32 @@ class TestNamerPlanner(unittest.TestCase):
             self.assertIn("choose the series manually", row.status_note)
             self.assertIn("Series A", available)
             self.assertIn("Series B", available)
+
+    def test_small_recordings_auto_marked_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            src.mkdir()
+            small = src / "REC20260105_093000.wav"
+            small.write_bytes(b"x" * 50)
+            large = src / "REC20260105_103000.wav"
+            large.write_bytes(b"x" * 200)
+
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=rec,
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+                min_keep_bytes=100,
+            )
+            rows, _available, _idx = plan_batch(
+                cfg, duration_provider=lambda _p: 2400.0
+            )
+            by_name = {r.old_name: r for r in rows}
+
+            self.assertEqual(by_name[small.name].rec_type, "D")
+            self.assertTrue(by_name[small.name].delete_unused)
+            self.assertIn("Auto-marked DELETE", by_name[small.name].status_note)
+            self.assertEqual(by_name[large.name].rec_type, "L")
+            self.assertFalse(by_name[large.name].delete_unused)

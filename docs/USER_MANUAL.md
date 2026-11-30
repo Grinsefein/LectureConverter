@@ -67,6 +67,11 @@ The Auto Namer writes a fuller tag set automatically from the planned row:
 series/album, speaker (testimonies), lecture hour, track number, genre, and the
 recording date. Both the MP3 and FLAC carry the same tags.
 
+Derived source details are stored as separate `TXXX` frames and are never merged
+into the artist field: `CO_SPEAKER`, `RECORDING_YEAR`, `SOURCE_FORMAT`,
+`SOURCE_FILESIZE`, and `LENGTH` (seconds). The **Co-Speaker** field is editable
+on the Metadata **Core** tab.
+
 ## Auto Namer
 
 The Auto Namer scans a recorder/SD folder, classifies files, proposes names, and
@@ -96,7 +101,8 @@ If more than one lecture series occurs in the same week, the planner cannot
 guess which file belongs to which series. Use the **Series** dropdown in the
 Inspection Pane to assign each row manually. The chosen series is used for the
 folder name, album tag, and track numbering. No automatic disambiguation is
-attempted.
+attempted. For a permanent mapping, open **Manage Series…** and set the series
+for that ISO week; SQLite mappings take precedence over the optional text table.
 
 ### Regex tester
 
@@ -111,6 +117,49 @@ Enable **After copy: build verified FLAC + MP3** in the Inspection Pane to run
 the same dual-output pipeline on each copied WAV. The copied WAV is removed only
 when both outputs verify, so archive folders end up with FLAC + MP3 instead of
 large WAVs.
+
+### Pipeline stages
+
+Every confirmed row runs the same explicit pipeline:
+
+1. **Rename** — copy the source to its planned destination and verify the copy
+   with SHA-256.
+2. **Convert** — build the MP3 and verified FLAC master when archive-after-copy
+   is enabled.
+3. **Verify integrity** — confirm the lossless master and lossy companion.
+4. **Delete source** — remove the original only when deletion is enabled and
+   every verification passed.
+
+The progress line shows the current stage, and the confirmation dialog repeats
+the order before anything is changed.
+
+### Small-file safety cap
+
+Recordings smaller than **Minimum keep size** (default 5 MB) are automatically
+marked **DELETE**. Change or disable the cap under **Auto Namer Settings…**. Rows
+marked Delete are removed only after you confirm; unused rows are remembered in
+SQLite so they stay unused on later scans.
+
+### Source disconnect and eject
+
+The Inspection Pane checks the source every few seconds. If the drive or folder
+disappears, it warns and closes (configurable under Auto Namer Settings…). Use
+**Eject Source** to unmount the drive safely after copying; it is disabled while
+a copy/convert operation is running.
+
+### Folder shortcuts and row details
+
+**Recordings**, **Testimony**, and **Testimony Archive** buttons open the three
+configured output folders directly. Each inspector row also shows its recording
+date/time, duration, size, hour, and track number.
+
+### Series Manager
+
+Open **Manage Series…** in the Inspection Pane to store week-to-series mappings
+in SQLite. The Series Manager can add or update a week, remove a mapping, or
+rename a series across matching week/cross-week folders, audio filenames,
+MP3/FLAC Album/Series tags, and the SQLite index in one step. Folder and file
+renames are optional, and nothing is deleted by the manager.
 
 ### Testimony retention
 
@@ -150,6 +199,11 @@ Deleting is previewed first; archive files are never expired.
 Settings live in the app data folder (`settings.json`), the index in
 `lecture_index.sqlite3`, and logs in `logs/`. Use **Open log folder** in the app
 to inspect details of any failure.
+
+On Windows, launch `run_chapelsound.pyw` (or the installed GUI entry point) to
+avoid a console window; `run_chapelsound.py` remains available for terminals and
+PyInstaller builds. If the main window is shorter than its content, a scrollbar
+appears so no control is hidden off-screen.
 
 This manual is also shipped as `docs/USER_MANUAL.md` and can be opened as HTML
 via **Help → Open Manual as HTML**, or saved anywhere with **Help → Save Manual

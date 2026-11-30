@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chapelsound"
+version = "0.2.0"
+description = "WAV to MP3/Opus/M4A/FLAC converter with SQLite integrity index, ID3v2.3 metadata/sets/terms tagging & optional low-RAM transcription"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mutagen>=1.47",
+]
+
+[project.optional-dependencies]
+transcribe = [
+    "faster-whisper>=1.0",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.gui-scripts]
+chapelsound = "chapelsound.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]

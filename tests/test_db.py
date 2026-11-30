@@ -1,0 +1,145 @@
+"""Tests for SQLite LectureIndexDB schema migration, Album Sets CRUD, and MP3 sync."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from chapelsound.db import LectureIndexDB
+from chapelsound.models import AlbumSet
+from tests.conftest import make_test_logger
+
+
+class TestLectureIndexDB(unittest.TestCase):
+    def test_legacy_schema_migration_adds_new_columns_and_album_sets(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "legacy.sqlite"
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                """
+                CREATE TABLE lectures (
+                    wav_path TEXT PRIMARY KEY,
+                    rel_key TEXT NOT NULL,
+                    mp3_path TEXT NOT NULL,
+                    wav_size INTEGER NOT NULL DEFAULT 0,
+                    wav_mtime_ns INTEGER NOT NULL DEFAULT 0,
+                    wav_checksum TEXT NOT NULL DEFAULT '',
+                    mp3_size INTEGER,
+                    mp3_checksum TEXT NOT NULL DEFAULT '',
+                    encode_profile TEXT NOT NULL DEFAULT '',
+                    preset_name TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    availability TEXT NOT NULL DEFAULT 'local',
+                    file_state TEXT NOT NULL DEFAULT 'new',
+                    previous_wav_path TEXT NOT NULL DEFAULT '',
+                    old_mp3_path TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    last_error TEXT,
+                    updated_at TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO lectures (wav_path, rel_key, mp3_path, status)
+                VALUES ('/w/a.wav', 'a.wav', '/m/a.mp3', 'converted')
+                """
+            )
+            conn.commit()
+            conn.close()
+
+            db = LectureIndexDB(db_path, make_test_logger(), journal_mode="DELETE")
+            rec = db.get_record("/w/a.wav")
+            self.assertIsNotNone(rec)
+            assert rec is not None
+            self.assertEqual(rec["set_id"], "")
+            self.assertEqual(rec["meta_summary"], "")
+
+            # Album sets table must exist and support CRUD
+            aset = AlbumSet(
+                set_id="set1",
+                name="Romans Study",
+                term="Fall Term 2026",
+                default_speaker="Pastor John",
+                custom_tags={"ROOM": "Chapel"},
+            )
+            db.upsert_album_set(aset)
+            loaded = db.get_album_set("set1")
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded.name, "Romans Study")
+            self.assertEqual(loaded.term, "Fall Term 2026")
+            self.assertEqual(loaded.custom_tags, {"ROOM": "Chapel"})
+
+            self.assertEqual(len(db.list_album_sets()), 1)
+            self.assertEqual(db.delete_album_set("set1"), 1)
+            self.assertEqual(db.list_album_sets(), [])
+
+    def test_update_records_for_mp3_clears_mp3_altered_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = LectureIndexDB(
+                Path(td) / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            db.upsert_record(
+                {
+                    "wav_path": "/w/a.wav",
+                    "rel_key": "a.wav",
+                    "mp3_path": "/m/a.mp3",
+                    "status": "converted",
+                    "file_state": "mp3_altered",
+                    "mp3_size": 100,
+                    "mp3_checksum": "oldsum",
+                }
+            )
+            updated = db.update_records_for_mp3(
+                "/m/a.mp3",
+                250,
+                "newsum",
+                set_id="s1",
+                meta_summary="Fall Term | Romans",
+            )
+            self.assertEqual(len(updated), 1)
+            rec = db.get_record("/w/a.wav")
+            assert rec is not None
+            self.assertEqual(rec["mp3_size"], 250)
+            self.assertEqual(rec["mp3_checksum"], "newsum")
+            self.assertEqual(rec["file_state"], "ok")
+            self.assertEqual(rec["set_id"], "s1")
+            self.assertEqual(rec["meta_summary"], "Fall Term | Romans")
+
+    def test_delete_missing_and_moved(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = LectureIndexDB(
+                Path(td) / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            db.batch_upsert(
+                [
+                    {
+                        "wav_path": "/w/ok.wav",
+                        "rel_key": "ok.wav",
+                        "mp3_path": "/m/ok.mp3",
+                        "status": "converted",
+                    },
+                    {
+                        "wav_path": "/w/m1.wav",
+                        "rel_key": "m1.wav",
+                        "mp3_path": "/m/m1.mp3",
+                        "status": "missing",
+                    },
+                    {
+                        "wav_path": "/w/m2.wav",
+                        "rel_key": "m2.wav",
+                        "mp3_path": "/m/m2.mp3",
+                        "status": "moved",
+                    },
+                ]
+            )
+            removed = db.delete_missing_and_moved()
+            self.assertEqual(removed, 2)
+            self.assertEqual(len(db.list_records()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

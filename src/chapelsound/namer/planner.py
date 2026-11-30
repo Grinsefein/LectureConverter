@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
+from typing import TYPE_CHECKING
 
 from chapelsound.ffmpeg_runner import probe_audio_duration
 from chapelsound.fs_utils import format_bytes, find_wav_files
@@ -35,6 +36,9 @@ from chapelsound.namer.tables import (
     load_series_table,
     load_testimony_table,
 )
+
+if TYPE_CHECKING:
+    from chapelsound.db import LectureIndexDB
 
 _WEEK_FOLDER_RE = re.compile(r"^w(\d{2})\s+(.+)$")
 _CROSS_WEEK_FOLDER_RE = re.compile(r"^!(.+)$")
@@ -278,11 +282,18 @@ def plan_batch(
     duration_provider: Callable[[Path], float | None] | None = None,
     logger: logging.Logger | None = None,
     sep: str = os.sep,
+    db: LectureIndexDB | None = None,
 ) -> tuple[list[PlannedFile], list[str], ExistingRecordingsIndex]:
     """Scan ``config.source_dir`` and produce an ordered list of ``PlannedFile`` rows."""
     active_unused = unused_keys or set()
     existing_index = scan_existing_recordings(config.recordings_dir)
     series_table = load_series_table(config.series_table_path, logger=logger)
+    if db is not None:
+        try:
+            series_table = {**series_table, **db.namer_series_week_map()}
+        except Exception:
+            if logger:
+                logger.exception("Could not load series mapping from SQLite")
     testimony_entries = load_testimony_table(config.testimony_table_path, logger=logger)
     testimony_matcher = TestimonyMatcher(testimony_entries)
 

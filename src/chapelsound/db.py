@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 import threading
 
-from chapelsound.models import AlbumSet
+from chapelsound.models import AlbumSet, NamerSeries
 
 
 class LectureIndexDB:
@@ -134,6 +134,7 @@ class LectureIndexDB:
 
                 self._create_album_sets_table(conn)
                 self._create_namer_unused_table(conn)
+                self._create_namer_series_table(conn)
 
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_lectures_rel_key ON lectures(rel_key)"
@@ -217,6 +218,20 @@ class LectureIndexDB:
             CREATE TABLE IF NOT EXISTS namer_unused (
                 source_key TEXT PRIMARY KEY,
                 marked_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+
+    @staticmethod
+    def _create_namer_series_table(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS namer_series (
+                series_id TEXT PRIMARY KEY,
+                week_number INTEGER UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                term TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT ''
             )
             """
         )
@@ -556,6 +571,133 @@ class LectureIndexDB:
                     "DELETE FROM album_sets WHERE set_id = ?", (set_id,)
                 )
                 return cur.rowcount
+
+    # -----------------------------------------------------------------------
+    # Auto Namer Series Mapping
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _row_to_namer_series(row: sqlite3.Row) -> NamerSeries:
+        return NamerSeries(
+            series_id=str(row["series_id"]),
+            week_number=int(row["week_number"]),
+            name=str(row["name"]),
+            term=str(row["term"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+        )
+
+    def list_namer_series(self) -> list[NamerSeries]:
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT * FROM namer_series ORDER BY week_number ASC"
+            ).fetchall()
+            return [self._row_to_namer_series(row) for row in rows]
+
+    def get_namer_series(self, series_id: str) -> NamerSeries | None:
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT * FROM namer_series WHERE series_id = ?", (series_id,)
+            ).fetchone()
+            return self._row_to_namer_series(row) if row is not None else None
+
+    def upsert_namer_series(self, entry: NamerSeries) -> NamerSeries:
+        now = self.now_iso()
+        stored = NamerSeries(
+            series_id=entry.series_id,
+            week_number=int(entry.week_number),
+            name=entry.name.strip(),
+            term=entry.term.strip(),
+            updated_at=entry.updated_at or now,
+        )
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO namer_series
+                        (series_id, week_number, name, term, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(series_id) DO UPDATE SET
+                        week_number = excluded.week_number,
+                        name = excluded.name,
+                        term = excluded.term,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        stored.series_id,
+                        stored.week_number,
+                        stored.name,
+                        stored.term,
+                        stored.updated_at,
+                    ),
+                )
+        return stored
+
+    def delete_namer_series(self, series_id: str) -> int:
+        if not series_id:
+            return 0
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            with conn:
+                cur = conn.execute(
+                    "DELETE FROM namer_series WHERE series_id = ?", (series_id,)
+                )
+                return cur.rowcount
+
+    def rename_namer_series(self, old_name: str, new_name: str) -> int:
+        old_clean = old_name.strip()
+        new_clean = new_name.strip()
+        if not old_clean or not new_clean or old_clean == new_clean:
+            return 0
+        now = self.now_iso()
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            with conn:
+                cur = conn.execute(
+                    "UPDATE namer_series SET name = ?, updated_at = ? WHERE name = ?",
+                    (new_clean, now, old_clean),
+                )
+                return cur.rowcount
+
+    def namer_series_week_map(self) -> dict[int, str]:
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT week_number, name FROM namer_series"
+            ).fetchall()
+            return {int(row["week_number"]): str(row["name"]) for row in rows}
+
+    def rekey_paths(self, mapping: dict[str, str]) -> int:
+        """Rewrite path columns using an old->new absolute path mapping."""
+        if not mapping:
+            return 0
+        now = self.now_iso()
+        path_fields = (
+            "wav_path",
+            "mp3_path",
+            "flac_path",
+            "previous_wav_path",
+            "old_mp3_path",
+        )
+        updated = 0
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            rows = conn.execute("SELECT * FROM lectures").fetchall()
+            with conn:
+                for row in rows:
+                    rec = self._row_to_dict(row)
+                    changed = False
+                    for field in path_fields:
+                        value = str(rec.get(field) or "")
+                        if value in mapping:
+                            rec[field] = mapping[value]
+                            changed = True
+                    if not changed:
+                        continue
+                    conn.execute(
+                        "DELETE FROM lectures WHERE wav_path = ?", (row["wav_path"],)
+                    )
+                    rec["updated_at"] = now
+                    conn.execute(
+                        self._UPSERT_SQL, self._normalize_record_tuple(rec, now)
+                    )
+                    updated += 1
+        return updated
 
     # -----------------------------------------------------------------------
     # Auto Namer Unused Files Persistence

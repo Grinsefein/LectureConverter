@@ -30,6 +30,9 @@ class TestGuiSmoke(unittest.TestCase):
         # Importing tkinter and building classes is safe without a display;
         # only instantiating Tk() needs one.
         import chapelsound.gui.app  # noqa: F401
+        import chapelsound.gui.namer_inspection  # noqa: F401
+        import chapelsound.gui.series_manager  # noqa: F401
+        import chapelsound.namer.series  # noqa: F401
 
     def test_manual_markdown_is_complete(self) -> None:
         for heading in (

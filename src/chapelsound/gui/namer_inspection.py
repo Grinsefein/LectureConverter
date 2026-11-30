@@ -983,6 +983,14 @@ class NamerInspectionDialog(tk.Toplevel):
             command=lambda: self._open_named_dir("testimony_archive_dir"),
         )
         self.open_archive_btn.pack(side=tk.LEFT)
+        self.series_btn = ttk.Button(
+            dir_bar, text="Manage Series…", command=self._open_series_manager
+        )
+        self.series_btn.pack(side=tk.RIGHT, padx=(0, 6))
+        add_tooltip(
+            self.series_btn,
+            "Edit week-to-series mappings and cascade series renames across files and tags.",
+        )
         self.eject_btn = ttk.Button(
             dir_bar, text="Eject Source", command=self._eject_source
         )
@@ -1223,6 +1231,18 @@ class NamerInspectionDialog(tk.Toplevel):
                 "Could Not Open Folder", f"Could not open {path}:\n{exc}", parent=self
             )
 
+    def _open_series_manager(self) -> None:
+        from chapelsound.gui.series_manager import SeriesManagerDialog
+
+        self._series_dialog = SeriesManagerDialog(
+            self,
+            self.db,
+            self._current_config(),
+            self.logger,
+            on_changed=self.rescan,
+        )
+        self._series_dialog.grab_set()
+
     def _eject_source(self) -> None:
         if self._is_executing:
             messagebox.showinfo(
@@ -1319,6 +1339,7 @@ class NamerInspectionDialog(tk.Toplevel):
             unused_keys=unused_keys,
             logger=self.logger,
             sep=os.sep,
+            db=self.db,
         )
         self.rows = rows
         self.available_series = available_series

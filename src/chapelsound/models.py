@@ -168,6 +168,17 @@ class AudioMetadata:
 
 
 @dataclass
+class NamerSeries:
+    """Week-to-series mapping persisted in SQLite and used by the Auto Namer."""
+
+    series_id: str
+    week_number: int
+    name: str
+    term: str = ""
+    updated_at: str = ""
+
+
+@dataclass
 class AlbumSet:
     """Reusable Set / Album / Lecture Series definition persisted in SQLite."""
 

@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from chapelsound.db import LectureIndexDB
+from chapelsound.models import NamerSeries
 from chapelsound.namer.models import NamerConfig, ParsedFilename
 from chapelsound.namer.planner import (
     ExistingRecordingsIndex,
@@ -296,3 +298,31 @@ class TestNamerPlanner(unittest.TestCase):
             self.assertIn("Auto-marked DELETE", by_name[small.name].status_note)
             self.assertEqual(by_name[large.name].rec_type, "L")
             self.assertFalse(by_name[large.name].delete_unused)
+
+    def test_plan_batch_prefers_sqlite_series_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            src.mkdir()
+            (src / "REC20260105_093000.wav").write_bytes(b"wav")
+            db = LectureIndexDB(
+                root / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            db.upsert_namer_series(
+                NamerSeries(series_id="w02", week_number=2, name="DB Series")
+            )
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=rec,
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+                min_keep_bytes=0,
+            )
+            rows, available, _idx = plan_batch(
+                cfg,
+                duration_provider=lambda _p: 2400.0,
+                db=db,
+            )
+            self.assertEqual(rows[0].series, "DB Series")
+            self.assertIn("DB Series", available)

@@ -34,6 +34,7 @@ from chapelsound.namer.naming import (
     to_camel_case,
     week_number,
 )
+from chapelsound.namer.series import SeriesRenameResult, rename_series
 from chapelsound.namer.planner import (
     ExistingRecordingsIndex,
     classify_recording,
@@ -66,6 +67,7 @@ __all__ = [
     "PlannedFile",
     "RecordingType",
     "SUNDAY_SERVICE_SERIES",
+    "SeriesRenameResult",
     "TestimonyEntry",
     "TestimonyMatcher",
     "UNKNOWN_SERIES",
@@ -92,6 +94,7 @@ __all__ = [
     "parse_recording_filename",
     "plan_batch",
     "regenerate_batch_paths",
+    "rename_series",
     "resolve_unique_destination",
     "scan_existing_recordings",
     "to_camel_case",

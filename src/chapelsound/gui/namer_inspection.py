@@ -1088,6 +1088,17 @@ class NamerInspectionDialog(tk.Toplevel):
         bottom = ttk.Frame(outer)
         bottom.pack(fill=tk.X, pady=(8, 0))
 
+        ttk.Label(
+            bottom,
+            text=(
+                "Pipeline: 1 Rename (copy + SHA-256)  →  2 Convert (MP3 + FLAC)  →  "
+                "3 Verify integrity  →  4 Delete source (optional)"
+            ),
+            foreground="#555555",
+            wraplength=900,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 6))
+
         self.delete_sources_chk = ttk.Checkbutton(
             bottom,
             text="Delete source files after copying (does not apply to Unused 'D' rows)",
@@ -1120,7 +1131,7 @@ class NamerInspectionDialog(tk.Toplevel):
         )
         self.close_btn.pack(side=tk.RIGHT)
         self.confirm_btn = ttk.Button(
-            prog_row, text="Confirm", command=self._on_confirm
+            prog_row, text="Run Pipeline", command=self._on_confirm
         )
         self.confirm_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
@@ -1136,8 +1147,8 @@ class NamerInspectionDialog(tk.Toplevel):
         )
         add_tooltip(
             self.confirm_btn,
-            "Apply the plan: copy/rename, optionally archive, then delete sources "
-            "if enabled.",
+            "Run the pipeline: rename (copy + verify), convert to MP3 + FLAC, "
+            "verify integrity, then delete sources if enabled.",
         )
 
     def _on_hscroll(self, *args: object) -> None:
@@ -1585,7 +1596,10 @@ class NamerInspectionDialog(tk.Toplevel):
             1 for r in self.rows if r.rec_type == "D" and r.delete_unused
         )
         if delete_sources or delete_d_count:
-            parts: list[str] = []
+            parts: list[str] = [
+                "Pipeline: 1) Rename (copy + SHA-256 verify)  2) Convert to MP3 + FLAC  "
+                "3) Verify integrity  4) Delete source (if enabled)."
+            ]
             if delete_sources:
                 parts.append(
                     "Source files for copied L/S/T rows will be deleted AFTER copy & SHA-256 verification."
@@ -1595,7 +1609,7 @@ class NamerInspectionDialog(tk.Toplevel):
                     f"{delete_d_count} 'D' file(s) marked Delete will be permanently deleted."
                 )
             if not messagebox.askyesno(
-                "Confirm File Operations",
+                "Run Auto Namer Pipeline",
                 "\n\n".join(parts) + "\n\nContinue?",
                 parent=self,
             ):

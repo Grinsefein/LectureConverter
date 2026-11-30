@@ -76,15 +76,22 @@ class TestNamerExecutor(unittest.TestCase):
             by_name[f_t_arch.name].archive_immediately = True
             by_name[f_delete_d.name].delete_unused = True
 
+            stages: list[str] = []
             result = execute_plan(
                 rows,
                 cfg,
                 delete_copied_sources=True,
                 db=db,
                 logger=logger,
+                progress_callback=lambda _d, _t, label: stages.append(label),
             )
 
             self.assertEqual(result.error_count, 0)
+            self.assertTrue(any(s.startswith("1/4 Rename") for s in stages))
+            self.assertTrue(any(s.startswith("3/4 Verify") for s in stages))
+            self.assertTrue(any(s.startswith("4/4 Delete") for s in stages))
+            self.assertTrue(any(s.startswith("Delete marked file") for s in stages))
+            self.assertTrue(any(s.startswith("Mark unused") for s in stages))
             self.assertEqual(result.copied_count, 4)
             self.assertEqual(result.unused_count, 1)
             self.assertEqual(result.deleted_count, 5)  # 4 copied + 1 D(Delete)

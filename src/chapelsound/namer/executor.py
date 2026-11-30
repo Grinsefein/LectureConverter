@@ -204,11 +204,13 @@ def execute_plan(
             cancelled = True
             break
 
-        if progress_callback is not None:
-            progress_callback(idx, total, row.old_name)
+        def _stage(label: str) -> None:
+            if progress_callback is not None:
+                progress_callback(idx, total, label)
 
         if row.rec_type == "D":
             if row.delete_unused:
+                _stage(f"Delete marked file: {row.old_name}")
                 try:
                     if row.source_path.exists():
                         row.source_path.unlink()
@@ -240,6 +242,7 @@ def execute_plan(
                             "Auto Namer failed deleting %s: %s", row.source_path, exc
                         )
             else:
+                _stage(f"Mark unused: {row.old_name}")
                 try:
                     if db is not None:
                         db.mark_namer_unused(row.source_key)
@@ -271,6 +274,7 @@ def execute_plan(
 
         # L, S, or T
         try:
+            _stage(f"1/4 Rename (copy + verify): {row.old_name}")
             rel_path = _relative_target(row.edited_rel_path)
             target_paths: list[Path] = []
             if row.rec_type in ("L", "S"):
@@ -312,6 +316,7 @@ def execute_plan(
 
             archive_outputs: list[Path] = []
             if archive_options is not None:
+                _stage(f"2/4 Convert (MP3 + FLAC): {row.old_name}")
                 row_meta = metadata_from_planned_file(
                     row, archive_options.metadata_template
                 )
@@ -325,12 +330,14 @@ def execute_plan(
                             metadata=row_meta,
                         )
                     )
+            _stage(f"3/4 Verify integrity: {row.old_name}")
 
             if db is not None:
                 db.unmark_namer_unused(row.source_key)
 
             src_deleted = False
             if delete_copied_sources and len(actual_dests) == len(target_paths):
+                _stage(f"4/4 Delete source: {row.old_name}")
                 row.source_path.unlink()
                 src_deleted = True
                 deleted_count += 1

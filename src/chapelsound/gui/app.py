@@ -628,7 +628,7 @@ class LectureConverterApp:
             "Re-encode files even if a valid MP3 companion already exists",
         )
         add_tooltip(
-            self.af_entry,
+            self.out_entry,
             "FFmpeg audio filter string (e.g. speech cleanup / dynamics)",
         )
         add_tooltip(

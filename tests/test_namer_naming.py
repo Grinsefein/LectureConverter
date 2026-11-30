@@ -10,6 +10,7 @@ from chapelsound.config import DEFAULT_NAMER_FILENAME_REGEX
 from chapelsound.namer.models import PlannedFile
 from chapelsound.namer.naming import (
     MONTH_ABBR,
+    UNKNOWN_SERIES,
     build_lecture_rel_path,
     build_sunday_rel_path,
     build_testimony_filename,
@@ -17,6 +18,7 @@ from chapelsound.namer.naming import (
     format_month_day,
     format_series_names,
     parse_recording_filename,
+    sanitize_optional_segment,
     to_camel_case,
     week_number,
 )
@@ -279,3 +281,55 @@ class TestNamerNaming(unittest.TestCase):
         d_fixed, d_rev, _ = enforce_protected_name_parts("anything.wav", d_row, sep="\\")
         self.assertTrue(d_rev)
         self.assertEqual(d_fixed, "REC20260102_093000.wav")
+
+    def test_sanitize_optional_segment_edge_cases(self) -> None:
+        self.assertEqual(sanitize_optional_segment("  ...Hello...  "), "Hello")
+        self.assertEqual(
+            sanitize_optional_segment('a/b\\c:d*e?f"g<h>i|j'),
+            "a_b_c_d_e_f_g_h_i_j",
+        )
+        self.assertEqual(sanitize_optional_segment("   "), "")
+        self.assertEqual(sanitize_optional_segment("..."), "")
+
+    def test_format_series_names_edge_cases(self) -> None:
+        self.assertEqual(
+            format_series_names("  Importance of a Healthy Spirit  "),
+            ("Importance of a Healthy Spirit", "ImportanceOfAHealthySpirit"),
+        )
+        self.assertEqual(format_series_names("Boldness!"), ("Boldness!", "Boldness"))
+        self.assertEqual(
+            format_series_names("   "), (UNKNOWN_SERIES, UNKNOWN_SERIES)
+        )
+
+    def test_testimony_filename_collision_and_blank_name(self) -> None:
+        when = datetime(2026, 1, 2, 9, 0)
+        self.assertEqual(
+            build_testimony_filename(when, "John", 2),
+            "Jan02_Testimony_John_2.wav",
+        )
+        self.assertEqual(
+            build_testimony_filename(when, "   ", 1),
+            "Jan02_Testimony_Unknown.wav",
+        )
+
+    def test_lecture_and_sunday_paths_sanitize_descriptions(self) -> None:
+        lecture = build_lecture_rel_path(
+            datetime(2026, 1, 2, 9, 30),
+            "Église Vivante",
+            2,
+            3,
+            'Intro: Part/1? "Grace"',
+            sep="\\",
+        )
+        self.assertTrue(
+            lecture.startswith("w01 Église Vivante\\Jan02_hour2_ÉgliseVivante_03_Intro_")
+        )
+        for bad in '<>:"/|?*':
+            self.assertNotIn(bad, lecture.replace("\\", ""))
+
+        sunday = build_sunday_rel_path(
+            datetime(2026, 1, 4, 10, 0), "Communion: Part/2?", sep="\\"
+        )
+        self.assertTrue(sunday.startswith("!SundayServices\\Jan04_SundayServices_Communion_"))
+        for bad in '<>:"/|?*':
+            self.assertNotIn(bad, sunday.replace("\\", ""))

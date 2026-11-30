@@ -24,7 +24,7 @@ from chapelsound.config import (
 from chapelsound.db import LectureIndexDB
 from chapelsound.filename_regex import parse_source_filename, validate_source_regex
 from chapelsound.ffmpeg_runner import find_ffmpeg_executable
-from chapelsound.fs_utils import format_bytes, open_folder_in_file_manager
+from chapelsound.fs_utils import eject_path, format_bytes, open_folder_in_file_manager
 from chapelsound.gui.tooltip import add_tooltip
 from chapelsound.models import AudioMetadata, ConversionOptions
 from chapelsound.namer.executor import execute_plan, expire_public_testimonies
@@ -983,6 +983,14 @@ class NamerInspectionDialog(tk.Toplevel):
             command=lambda: self._open_named_dir("testimony_archive_dir"),
         )
         self.open_archive_btn.pack(side=tk.LEFT)
+        self.eject_btn = ttk.Button(
+            dir_bar, text="Eject Source", command=self._eject_source
+        )
+        self.eject_btn.pack(side=tk.RIGHT)
+        add_tooltip(
+            self.eject_btn,
+            "Unmount/eject the source drive after confirming all files are copied.",
+        )
         add_tooltip(
             self.open_recordings_btn,
             "Open the root recordings folder where lectures and Sunday services are organised.",
@@ -1214,6 +1222,34 @@ class NamerInspectionDialog(tk.Toplevel):
             messagebox.showerror(
                 "Could Not Open Folder", f"Could not open {path}:\n{exc}", parent=self
             )
+
+    def _eject_source(self) -> None:
+        if self._is_executing:
+            messagebox.showinfo(
+                "Operation In Progress",
+                "Wait for the current copy/verify operation to finish before ejecting.",
+                parent=self,
+            )
+            return
+        config = self._current_config()
+        if config.source_dir is None:
+            messagebox.showinfo(
+                "Source Not Configured",
+                "Set a source folder in Auto Namer Settings… first.",
+                parent=self,
+            )
+            return
+        if not messagebox.askyesno(
+            "Eject Source",
+            f"Unmount/eject the drive containing:\n{config.source_dir}\n\nContinue?",
+            parent=self,
+        ):
+            return
+        ok, message = eject_path(config.source_dir)
+        if ok:
+            messagebox.showinfo("Source Ejected", message, parent=self)
+        else:
+            messagebox.showerror("Could Not Eject", message, parent=self)
 
     def _schedule_source_poll(self) -> None:
         if not self.winfo_exists():

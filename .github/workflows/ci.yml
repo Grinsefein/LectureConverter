@@ -30,7 +30,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Compile check
-        run: python -m compileall -q run_chapelsound.py src tests
+        run: python -m compileall -q run_chapelsound.py run_chapelsound.pyw src tests
 
       - name: Run test suite
         run: pytest -v

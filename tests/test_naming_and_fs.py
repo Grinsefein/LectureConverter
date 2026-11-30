@@ -16,6 +16,7 @@ from chapelsound.config import (
 from chapelsound.fs_utils import (
     build_output_destinations,
     common_source_root,
+    eject_path,
     format_output_stem,
     is_cloud_only_stat,
     sanitize_filename,
@@ -92,3 +93,8 @@ class TestNamingAndFs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_eject_path_rejects_missing_path(self) -> None:
+        ok, message = eject_path(Path("/definitely/not/a/real/path"))
+        self.assertFalse(ok)
+        self.assertIn("does not exist", message)

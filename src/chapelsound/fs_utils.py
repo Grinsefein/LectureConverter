@@ -440,3 +440,99 @@ def reveal_file_in_file_manager(target_path: Path) -> None:
         subprocess.Popen(["open", "-R", norm])
     else:
         open_folder_in_file_manager(target_path.parent)
+
+
+def _device_for_path(path: Path) -> str:
+    try:
+        proc = subprocess.run(
+            ["df", "-P", str(path)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return ""
+    return lines[1].split()[0]
+
+
+def eject_path(target_path: Path) -> tuple[bool, str]:
+    """Unmount/eject the volume containing ``target_path``.
+
+    Returns ``(ok, message)``.  Uses PowerShell on Windows, ``diskutil`` on
+    macOS, and ``udisksctl``/``eject`` on Linux.
+    """
+    path = target_path.expanduser()
+    if not path.exists():
+        return False, f"Path does not exist: {path}"
+
+    try:
+        if os.name == "nt":
+            drive = path.drive or path.anchor
+            if not drive:
+                return False, "Could not determine the drive to eject."
+            root = drive.rstrip("\\/") + "\\"
+            script = (
+                "$shell = New-Object -ComObject Shell.Application; "
+                f"$folder = $shell.NameSpace('{root}'); "
+                "if ($null -eq $folder) { exit 2 }; "
+                "$folder.Self.InvokeVerb('Eject'); "
+                "Start-Sleep -Milliseconds 700"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip()
+                return False, detail or f"Windows could not eject {root}."
+            return True, f"Ejected {root}"
+
+        device = _device_for_path(path)
+        if not device:
+            return False, "Could not determine the mounted device."
+
+        if sys.platform == "darwin":
+            proc = subprocess.run(
+                ["diskutil", "eject", device],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        else:
+            proc = subprocess.run(
+                ["udisksctl", "unmount", "-b", device],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode == 0:
+                subprocess.run(
+                    ["udisksctl", "power-off", "-b", device],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+            else:
+                proc = subprocess.run(
+                    ["eject", device],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            return False, detail or f"Could not eject {device}."
+        return True, f"Unmounted {device}."
+    except FileNotFoundError:
+        return False, "No eject command is available on this system."
+    except subprocess.TimeoutExpired:
+        return False, "Eject timed out."
+    except Exception as exc:
+        return False, str(exc)

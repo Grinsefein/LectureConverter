@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import logging
 import os
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
-from chapelsound.config import load_settings
+from chapelsound.config import load_settings, setup_logger
 from chapelsound.db import LectureIndexDB
 from chapelsound.namer.executor import execute_plan, expire_public_testimonies
 from chapelsound.namer.models import NamerConfig
@@ -367,3 +368,22 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertTrue(loaded["namer_autoopen_on_drive_insert"])
             self.assertEqual(loaded["namer_min_keep_bytes"], 0)
             self.assertFalse(loaded["namer_close_on_source_disconnect"])
+
+    def test_setup_logger_skips_console_when_stderr_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch("sys.stderr", None):
+                logger = setup_logger(Path(td) / "app.log")
+            try:
+                self.assertFalse(
+                    any(type(handler) is logging.StreamHandler for handler in logger.handlers)
+                )
+                self.assertTrue(
+                    any(
+                        isinstance(handler, logging.FileHandler)
+                        for handler in logger.handlers
+                    )
+                )
+            finally:
+                for handler in list(logger.handlers):
+                    handler.close()
+                    logger.removeHandler(handler)

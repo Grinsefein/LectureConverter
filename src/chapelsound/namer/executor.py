@@ -204,7 +204,7 @@ def execute_plan(
             cancelled = True
             break
 
-        def _stage(label: str) -> None:
+        def _stage(label: str, idx: int = idx) -> None:
             if progress_callback is not None:
                 progress_callback(idx, total, label)
 

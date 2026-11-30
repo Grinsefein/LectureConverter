@@ -1597,8 +1597,11 @@ class NamerInspectionDialog(tk.Toplevel):
         )
         if delete_sources or delete_d_count:
             parts: list[str] = [
-                "Pipeline: 1) Rename (copy + SHA-256 verify)  2) Convert to MP3 + FLAC  "
-                "3) Verify integrity  4) Delete source (if enabled)."
+                (
+                    "Pipeline: 1) Rename (copy + SHA-256 verify)  "
+                    "2) Convert to MP3 + FLAC  3) Verify integrity  "
+                    "4) Delete source (if enabled)."
+                )
             ]
             if delete_sources:
                 parts.append(

@@ -148,6 +148,11 @@ def markdown_to_html(markdown_text: str, *, title: str = "User Manual") -> str:
     )
 
 
+def write_manual_markdown(path: Path) -> Path:
+    path.write_text(USER_MANUAL_MARKDOWN, encoding="utf-8")
+    return path
+
+
 def write_manual_html(path: Path) -> Path:
     path.write_text(markdown_to_html(USER_MANUAL_MARKDOWN), encoding="utf-8")
     return path

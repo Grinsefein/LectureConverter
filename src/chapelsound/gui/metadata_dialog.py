@@ -416,7 +416,7 @@ class MetadataEditorDialog(tk.Toplevel):
             row=8, column=2, sticky="ew", pady=3
         )
 
-        ttk.Label(tab, text="Source WAV SHA-256:", width=22).grid(
+        ttk.Label(tab, text="Source SHA-256:", width=22).grid(
             row=9, column=1, sticky=tk.W, pady=(10, 3)
         )
         ttk.Entry(tab, textvariable=self.source_sha_var, state="readonly").grid(

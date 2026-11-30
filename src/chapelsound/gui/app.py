@@ -44,6 +44,7 @@ from chapelsound.converter import run_conversion_job
 from chapelsound.db import LectureIndexDB
 from chapelsound.ffmpeg_runner import find_ffmpeg_executable
 from chapelsound.fs_utils import (
+    SOURCE_AUDIO_SUFFIXES,
     common_source_root,
     compute_sha256_cancellable,
     format_bytes,
@@ -64,7 +65,11 @@ from chapelsound.gui.dialogs import (
     NamingDialog,
     TranscriptionDialog,
 )
-from chapelsound.gui.manual import ManualDialog, open_manual_in_browser
+from chapelsound.gui.manual import (
+    ManualDialog,
+    open_manual_in_browser,
+    write_manual_markdown,
+)
 from chapelsound.gui.metadata_dialog import (
     MetadataEditorDialog,
     SUPPORTED_TAG_EXTENSIONS,
@@ -89,11 +94,11 @@ from chapelsound.transcriber import run_transcription_job
 
 class LectureConverterApp:
     COLUMN_DEFS: tuple[tuple[str, str, int, str], ...] = (
-        ("rel_key", "Relative WAV Path", 250, tk.W),
+        ("rel_key", "Relative Source Path", 250, tk.W),
         ("status", "Status", 88, tk.CENTER),
         ("file_state", "Integrity / State", 145, tk.CENTER),
         ("wav_checksum", "SHA-256", 98, tk.CENTER),
-        ("wav_size", "WAV Size", 82, tk.E),
+        ("wav_size", "Source Size", 82, tk.E),
         ("mp3_size", "MP3 Size", 82, tk.E),
         ("preset_name", "Preset / Profile", 140, tk.W),
         ("meta_summary", "Album / Metadata", 180, tk.W),
@@ -105,7 +110,7 @@ class LectureConverterApp:
         self, root: tk.Tk, runtime_paths: RuntimePaths | None = None
     ) -> None:
         self.root = root
-        self.root.title("ChapelSound — WAV to MP3 Converter")
+        self.root.title("ChapelSound — Audio to MP3 + FLAC Converter")
 
         self.paths = runtime_paths or init_runtime_paths(migrate_legacy=True)
         self.log_queue: queue.Queue[str] = queue.Queue()
@@ -325,6 +330,9 @@ class LectureConverterApp:
         help_menu.add_command(
             label="Open Manual as HTML", command=self._open_manual_html
         )
+        help_menu.add_command(
+            label="Save Manual as Markdown…", command=self._save_manual_markdown
+        )
         menubar.add_cascade(label="Help", menu=help_menu)
         self.root.configure(menu=menubar)
 
@@ -338,7 +346,7 @@ class LectureConverterApp:
         ttk.Label(top_bar, text="Convert:").pack(side=tk.LEFT, padx=(0, 6))
         self.mode_file_rb = ttk.Radiobutton(
             top_bar,
-            text="One WAV file",
+            text="One audio file",
             value="file",
             variable=self.target_mode_var,
             command=self._on_target_mode_changed,
@@ -346,7 +354,7 @@ class LectureConverterApp:
         self.mode_file_rb.pack(side=tk.LEFT, padx=(0, 10))
         self.mode_files_rb = ttk.Radiobutton(
             top_bar,
-            text="Multiple WAV files",
+            text="Multiple audio files",
             value="files",
             variable=self.target_mode_var,
             command=self._on_target_mode_changed,
@@ -354,7 +362,7 @@ class LectureConverterApp:
         self.mode_files_rb.pack(side=tk.LEFT, padx=(0, 10))
         self.mode_folder_rb = ttk.Radiobutton(
             top_bar,
-            text="All WAVs in a folder",
+            text="All audio files in a folder",
             value="folder",
             variable=self.target_mode_var,
             command=self._on_target_mode_changed,
@@ -383,7 +391,7 @@ class LectureConverterApp:
 
         src_row = ttk.Frame(self.paths_frame)
         src_row.pack(fill=tk.X)
-        self.src_label = ttk.Label(src_row, text="Source (.wav):", width=14)
+        self.src_label = ttk.Label(src_row, text="Source (audio):", width=14)
         self.src_label.pack(side=tk.LEFT)
         self.src_entry = ttk.Entry(src_row, textvariable=self.source_path_var)
         self.src_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
@@ -402,7 +410,7 @@ class LectureConverterApp:
         self.src_browse_dir_btn.pack(side=tk.LEFT, padx=(0, 4))
 
         self.simple_browse_btn = ttk.Button(
-            src_row, text="Choose WAV File…", command=self._browse_source_file
+            src_row, text="Choose Audio File…", command=self._browse_source_file
         )
 
         self.scan_btn = ttk.Button(
@@ -427,7 +435,7 @@ class LectureConverterApp:
         )
         self.out_browse_btn.pack(side=tk.LEFT, padx=(0, 6))
         self.out_clear_btn = ttk.Button(
-            self.out_row, text="Same as WAV", command=self._clear_output_dir
+            self.out_row, text="Same as source", command=self._clear_output_dir
         )
         self.out_clear_btn.pack(side=tk.LEFT)
 
@@ -477,7 +485,7 @@ class LectureConverterApp:
         self.simple_info_label = ttk.Label(
             self.ctrl_frame,
             text="Standard MP3 (mono, quality 4, no filters). "
-            "MP3s are saved next to each WAV.",
+            "MP3s and FLACs are saved next to each source.",
         )
 
         # Advanced Encoding Sub-panel
@@ -539,15 +547,7 @@ class LectureConverterApp:
         )
 
         ttk.Label(enc_row1, text="Workers:").pack(side=tk.LEFT)
-        add_tooltip(self.start_btn, "Start converting selected files (Ctrl+Enter)")
-        add_tooltip(self.cancel_btn, "Cancel the currently running conversion job")
-        add_tooltip(self.workers_spin, "Number of parallel conversion worker threads")
-        add_tooltip(self.force_chk, "Re-encode files even if a valid MP3 companion already exists")
-        add_tooltip(self.af_entry, "FFmpeg audio filter string (e.g. speech cleanup / dynamics)")
-        add_tooltip(self.keep_flac_chk, "Keep a verified lossless FLAC master next to each MP3")
-        add_tooltip(self.flac_level_spin, "FLAC compression level (0 = fastest, 5 = default, 12 = smallest)")
-        add_tooltip(self.delete_wav_chk, "Delete source WAV only after both MP3 and FLAC pass integrity verification")
-        add_tooltip(self.archive_filters_chk, "Apply speech/audio filters to the FLAC master as well (default off)")
+        self.workers_spin = ttk.Spinbox(
             enc_row1,
             from_=1,
             to=16,
@@ -618,6 +618,35 @@ class LectureConverterApp:
             command=self._schedule_persist_settings,
         )
         self.archive_filters_chk.pack(side=tk.LEFT)
+
+        # Tooltips are attached here, once every referenced widget exists.
+        add_tooltip(self.start_btn, "Start converting selected files (Ctrl+Enter)")
+        add_tooltip(self.cancel_btn, "Cancel the currently running conversion job")
+        add_tooltip(self.workers_spin, "Number of parallel conversion worker threads")
+        add_tooltip(
+            self.force_chk,
+            "Re-encode files even if a valid MP3 companion already exists",
+        )
+        add_tooltip(
+            self.af_entry,
+            "FFmpeg audio filter string (e.g. speech cleanup / dynamics)",
+        )
+        add_tooltip(
+            self.keep_flac_chk,
+            "Keep a verified lossless FLAC master next to each MP3",
+        )
+        add_tooltip(
+            self.flac_level_spin,
+            "FLAC compression level (0 = fastest, 5 = default, 12 = smallest)",
+        )
+        add_tooltip(
+            self.delete_wav_chk,
+            "Delete the source WAV only after both MP3 and FLAC pass verification",
+        )
+        add_tooltip(
+            self.archive_filters_chk,
+            "Apply speech/audio filters to the FLAC master as well (default off)",
+        )
 
         enc_row2 = ttk.Frame(self.adv_enc_frame)
         enc_row2.pack(fill=tk.X, pady=(6, 0))
@@ -1015,7 +1044,7 @@ class LectureConverterApp:
             command=self._ctx_transcribe_selected,
         )
         self.tree_menu.add_command(
-            label="Rename Old MP3 to Match WAV",
+            label="Rename Old MP3 to Match Source",
             command=self._ctx_rename_matched_mp3,
         )
         self.tree_menu.add_separator()
@@ -1033,7 +1062,7 @@ class LectureConverterApp:
         )
         self.tree_menu.add_separator()
         self.tree_menu.add_command(
-            label="Reveal WAV in File Manager",
+            label="Reveal Source in File Manager",
             command=self._ctx_reveal_wav,
         )
         self.tree_menu.add_command(
@@ -1043,7 +1072,7 @@ class LectureConverterApp:
 
         self.copy_submenu = tk.Menu(self.tree_menu, tearoff=0)
         self.copy_submenu.add_command(
-            label="Copy WAV Path",
+            label="Copy Source Path",
             command=lambda: self._ctx_copy_field("wav_path"),
         )
         self.copy_submenu.add_command(
@@ -1051,7 +1080,7 @@ class LectureConverterApp:
             command=lambda: self._ctx_copy_field("mp3_path"),
         )
         self.copy_submenu.add_command(
-            label="Copy WAV SHA-256",
+            label="Copy Source SHA-256",
             command=lambda: self._ctx_copy_field("wav_checksum"),
         )
         self.copy_submenu.add_command(
@@ -1164,7 +1193,7 @@ class LectureConverterApp:
             self.adv_enc_frame.pack_forget()
             self.adv_paned.pack_forget()
             self.simple_info_label.pack(fill=tk.X, pady=(4, 0))
-            self.start_btn.configure(text="Convert to MP3")
+            self.start_btn.configure(text="Convert to MP3 + FLAC")
             self.paths_frame.configure(text="1. Source")
             self.ctrl_frame.configure(text="2. Convert")
             self._apply_simple_geometry()
@@ -1178,11 +1207,11 @@ class LectureConverterApp:
         mode = self.target_mode_var.get()
         if mode == "file":
             self.simple_browse_btn.configure(
-                text="Choose WAV File…", command=self._browse_source_file
+                text="Choose Audio File…", command=self._browse_source_file
             )
         elif mode == "files":
             self.simple_browse_btn.configure(
-                text="Choose WAV Files…", command=self._browse_source_files
+                text="Choose Audio Files…", command=self._browse_source_files
             )
         else:
             self.simple_browse_btn.configure(
@@ -1192,11 +1221,11 @@ class LectureConverterApp:
     def _on_target_mode_changed(self) -> None:
         mode = self.target_mode_var.get()
         labels = {
-            "file": "Source (.wav):",
-            "files": "Source WAV files:",
+            "file": "Source (audio):",
+            "files": "Source files:",
             "folder": "Source Folder:",
         }
-        self.src_label.configure(text=labels.get(mode, "Source (.wav):"))
+        self.src_label.configure(text=labels.get(mode, "Source (audio):"))
         if mode == "files" and self.selected_wav_files:
             self.source_path_var.set(self._selected_files_summary())
         self._update_simple_browse()
@@ -1209,7 +1238,7 @@ class LectureConverterApp:
             return ""
         if count == 1:
             return str(self.selected_wav_files[0])
-        return f"{count} WAV files selected"
+        return f"{count} source files selected"
 
     # ------------------------------------------------------------------
     # Sets / Metadata / Transcription UI handlers
@@ -1326,6 +1355,27 @@ class LectureConverterApp:
     def _open_manual_html(self) -> None:
         open_manual_in_browser()
 
+    def _save_manual_markdown(self) -> None:
+        target = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Save User Manual as Markdown",
+            defaultextension=".md",
+            initialfile="ChapelSound_User_Manual.md",
+            filetypes=[("Markdown", "*.md"), ("All files", "*.*")],
+        )
+        if not target:
+            return
+        try:
+            write_manual_markdown(Path(target))
+        except OSError as exc:
+            messagebox.showerror(
+                "User Manual", f"Could not save the manual:\n{exc}", parent=self.root
+            )
+            return
+        messagebox.showinfo(
+            "User Manual", f"Manual saved to:\n{target}", parent=self.root
+        )
+
     def _show_shortcuts(self) -> None:
         messagebox.showinfo(
             "Keyboard Shortcuts",
@@ -1360,6 +1410,7 @@ class LectureConverterApp:
                 cfg.testimony_public_days,
                 logger=self.logger,
                 dry_run=True,
+                db=self.db,
             )
             if preview.preview_files:
                 listed = "\n".join(p.name for p in preview.preview_files[:20])
@@ -1377,6 +1428,7 @@ class LectureConverterApp:
             cfg.testimony_archive_dir,
             cfg.testimony_public_days,
             logger=self.logger,
+            db=self.db,
         )
         if not silent:
             messagebox.showinfo(
@@ -1777,7 +1829,7 @@ class LectureConverterApp:
         self.root.update_idletasks()
         if stats["found"] == 0:
             title = "Nothing to convert"
-            message = "No WAV files were found in the selected location."
+            message = "No audio files were found in the selected location."
             out_dir = None
         else:
             title = (
@@ -1930,8 +1982,11 @@ class LectureConverterApp:
     def _browse_source_file(self) -> None:
         chosen = filedialog.askopenfilename(
             initialdir=self._default_browse_dir(),
-            title="Select Source WAV File",
-            filetypes=[("WAV Audio Files", "*.wav *.WAV"), ("All Files", "*.*")],
+            title="Select Source Audio File",
+            filetypes=[
+                ("Audio Files", "*.wav *.WAV *.flac *.FLAC"),
+                ("All Files", "*.*"),
+            ],
         )
         if chosen:
             norm = str(normalize_path(chosen) or chosen)
@@ -1944,22 +1999,27 @@ class LectureConverterApp:
         initial = self._default_browse_dir()
         chosen = filedialog.askopenfilenames(
             initialdir=initial,
-            title="Select WAV Files",
-            filetypes=[("WAV Audio Files", "*.wav *.WAV"), ("All Files", "*.*")],
+            title="Select Source Audio Files",
+            filetypes=[
+                ("Audio Files", "*.wav *.WAV *.flac *.FLAC"),
+                ("All Files", "*.*"),
+            ],
         )
         if not chosen:
             return
         self.selected_wav_files = [
-            Path(normalize_path(p) or p) for p in chosen if p.lower().endswith(".wav")
+            Path(normalize_path(p) or p)
+            for p in chosen
+            if p.lower().endswith(SOURCE_AUDIO_SUFFIXES)
         ]
         self.target_mode_var.set("files")
         self.source_path_var.set(self._selected_files_summary())
         self._on_target_mode_changed()
-        self.logger.info("Selected %d WAV file(s).", len(self.selected_wav_files))
+        self.logger.info("Selected %d source file(s).", len(self.selected_wav_files))
 
     def _browse_source_dir(self) -> None:
         chosen = filedialog.askdirectory(
-            initialdir=self._default_browse_dir(), title="Select Source WAV Folder"
+            initialdir=self._default_browse_dir(), title="Select Source Audio Folder"
         )
         if chosen:
             norm = str(normalize_path(chosen) or chosen)
@@ -1983,7 +2043,7 @@ class LectureConverterApp:
         self.output_dir_var.set("")
         self._persist_settings()
         self.logger.info(
-            "Output directory cleared; MP3s will be written next to source WAVs."
+            "Output directory cleared; MP3s and FLACs will be written next to the sources."
         )
 
     def _open_folder(self, folder_path: Path) -> None:
@@ -2341,7 +2401,7 @@ class LectureConverterApp:
             state=tk.NORMAL if (has_any_active and has_transcribable) else tk.DISABLED,
         )
         self.tree_menu.entryconfigure(
-            "Rename Old MP3 to Match WAV",
+            "Rename Old MP3 to Match Source",
             state=tk.NORMAL if (has_any_active and has_renameable_mp3) else tk.DISABLED,
         )
         self.tree_menu.entryconfigure(
@@ -2357,7 +2417,7 @@ class LectureConverterApp:
             state=tk.NORMAL if single else tk.DISABLED,
         )
         self.tree_menu.entryconfigure(
-            "Reveal WAV in File Manager",
+            "Reveal Source in File Manager",
             state=tk.NORMAL if single else tk.DISABLED,
         )
         self.tree_menu.entryconfigure(
@@ -2416,7 +2476,7 @@ class LectureConverterApp:
         if not files:
             messagebox.showinfo(
                 "No Converted Outputs",
-                "Convert the selected WAV(s) first so there are output files to tag.",
+                "Convert the selected source file(s) first so there are output files to tag.",
             )
             return
         self._open_metadata_editor(initial_files=files)
@@ -2660,7 +2720,7 @@ class LectureConverterApp:
         if not target_paths:
             messagebox.showwarning(
                 "Files Not Found",
-                "None of the selected WAV files currently exist on disk.",
+                "None of the selected source files currently exist on disk.",
             )
             return
 
@@ -2728,20 +2788,20 @@ class LectureConverterApp:
 
         if require_folder:
             # Bug Fix #9: handle "files" mode via common_source_root instead of
-            # trying to stat "N WAV files selected".
+            # trying to stat "N source files selected".
             if mode == "files":
                 existing = [p for p in self.selected_wav_files if p.is_file()]
                 if not existing:
                     messagebox.showerror(
-                        "No WAV Files Selected",
-                        "Please choose one or more existing .wav files.",
+                        "No Source Files Selected",
+                        "Please choose one or more existing .wav or .flac files.",
                     )
                     return None
                 root_dir = common_source_root(existing)
                 if root_dir is None or not root_dir.is_dir():
                     messagebox.showerror(
                         "No Shared Folder",
-                        "Selected WAV files live on different drives and have no shared folder to scan.",
+                        "Selected source files live on different drives and have no shared folder to scan.",
                     )
                     return None
                 source_path = root_dir
@@ -2761,11 +2821,12 @@ class LectureConverterApp:
                 source_path is None
                 or not source_path.exists()
                 or not source_path.is_file()
-                or source_path.suffix.lower() != ".wav"
+                or source_path.suffix.lower() not in SOURCE_AUDIO_SUFFIXES
             ):
                 messagebox.showerror(
-                    "Invalid WAV File",
-                    f"Please choose an existing .wav file.\n{source_path or '(empty)'}",
+                    "Invalid Audio File",
+                    "Please choose an existing .wav or .flac file.\n"
+                    f"{source_path or '(empty)'}",
                 )
                 return None
             target_files = [source_path]
@@ -2774,8 +2835,8 @@ class LectureConverterApp:
             existing = [p for p in self.selected_wav_files if p.is_file()]
             if not existing:
                 messagebox.showerror(
-                    "No WAV Files Selected",
-                    "Please choose one or more existing .wav files.",
+                    "No Source Files Selected",
+                    "Please choose one or more existing .wav or .flac files.",
                 )
                 return None
             target_files = existing
@@ -3002,12 +3063,12 @@ class LectureConverterApp:
                 if len(cloud_files) == 1:
                     question = (
                         f"'{cloud_files[0].name}' is currently cloud-only on OneDrive.\n"
-                        "Converting it will download the WAV data from OneDrive."
+                        "Converting it will download the audio data from OneDrive."
                     )
                 else:
                     question = (
                         f"{len(cloud_files)} selected files are cloud-only on OneDrive.\n"
-                        "Converting them will download their WAV data from OneDrive."
+                        "Converting them will download their audio data from OneDrive."
                     )
                 if not messagebox.askyesno(
                     "OneDrive Cloud-Only Files",
@@ -3196,7 +3257,7 @@ class LectureConverterApp:
                 if self.cancel_event.is_set():
                     status = "Cancelled"
                 elif s["found"] == 0:
-                    status = "No WAV files found"
+                    status = "No audio files found"
                 else:
                     self._update_progress_display(1.0)
                     self.progress_eta_var.set("")

@@ -13,6 +13,11 @@ A desktop audio conversion, integrity-indexing, ID3 tagging, and optional transc
   - Create and reuse **Sets / Albums** in SQLite and auto-number multi-track batches without flagging tagged MP3s as `MP3 ALTERED`.
 - **Optional Low-RAM Transcription**: Supports external `whisper-cli` (`whisper.cpp`, ~270–500 MB RAM for `tiny`/`base`), optional `faster-whisper` (`int8` + VAD), or an opt-in OpenAI-compatible transcription API, embedding results directly into MP3 `USLT`/`SYLT` frames and exporting `.srt`/`.txt`.
 - **Auto Namer (WAV Import & Organization)**: Standalone workflow (accessible via **Auto Namer…** or the **Auto Namer** menu) that scans a source/SD folder, classifies recordings, proposes structured folder/file names from lookup tables and existing recordings, lets you review/edit everything in an Inspection Pane, and copies files with size + SHA-256 verification.
+- **Verified FLAC + MP3 dual output**: Produces a small MP3 plus a lightly compressed lossless FLAC master. The source WAV is deleted (by default) only after the FLAC decodes to identical PCM samples and the MP3 passes duration/loudness/envelope checks; the index then re-keys the record to the FLAC. The same engine runs as an Auto Namer post-process.
+
+## Documentation
+
+The full user manual lives in [`docs/USER_MANUAL.md`](docs/USER_MANUAL.md). It is also available in the app via **Help → User Manual** (**F1**) and **Help → Open Manual as HTML**.
 
 ## Auto Namer
 

@@ -87,7 +87,7 @@ class LectureDetailsDialog(tk.Toplevel):
                 f"Output: {format_bytes(record.get('mp3_size'))}",
             ),
             (
-                "WAV SHA-256:",
+                "Source SHA-256:",
                 str(record.get("wav_checksum") or "(Not computed / cloud-only)"),
             ),
             (
@@ -150,7 +150,7 @@ class LectureDetailsDialog(tk.Toplevel):
         ).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(
             btn_row,
-            text="Open WAV Folder",
+            text="Open Source Folder",
             command=lambda: on_open_folder(wav_path.parent),
         ).pack(side=tk.LEFT, padx=(0, 6))
 
@@ -166,7 +166,7 @@ class LectureDetailsDialog(tk.Toplevel):
         if record.get("wav_checksum"):
             ttk.Button(
                 btn_row,
-                text="Copy WAV SHA-256",
+                text="Copy Source SHA-256",
                 command=lambda: self._copy_text(str(record["wav_checksum"])),
             ).pack(side=tk.LEFT, padx=(0, 6))
 
@@ -349,7 +349,7 @@ class FFmpegHelpDialog(tk.Toplevel):
             "  clearer speech. Stereo (2) keeps music, singing and room width.",
             "",
             "Sample rate (-ar)",
-            "  'Source' keeps the WAV's own rate. 44100 Hz is the CD standard and",
+            "  'Source' keeps the source's own rate. 44100 Hz is the CD standard and",
             "  the safe choice for speech. 48000 Hz is best for music/video.",
             "",
             "Quality",

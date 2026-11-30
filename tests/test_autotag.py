@@ -7,11 +7,12 @@ from pathlib import Path
 import unittest
 
 from chapelsound.autotag import (
+    apply_metadata_autofill,
     metadata_from_planned_file,
     metadata_from_source_path,
     merge_metadata,
 )
-from chapelsound.models import AudioMetadata
+from chapelsound.models import AudioMetadata, ConversionOptions
 from chapelsound.namer.models import PlannedFile
 
 
@@ -61,6 +62,35 @@ class TestAutoTag(unittest.TestCase):
         self.assertEqual(merged.title, "Custom Title")
         self.assertEqual(merged.speaker, "John")
         self.assertEqual(merged.album, "Series A")
+
+    def test_apply_metadata_autofill_keeps_explicit_and_fills_missing(self) -> None:
+        options = ConversionOptions(
+            source_path=Path("."),
+            output_path=None,
+            metadata_autofill=True,
+            metadata_auto_track=True,
+            metadata_track_start=7,
+        )
+        explicit = AudioMetadata(title="Chosen Title")
+        merged = apply_metadata_autofill(
+            explicit, Path("REC20260102_093000.wav"), options
+        )
+        self.assertEqual(merged.title, "Chosen Title")
+        self.assertEqual(merged.datetime_str, "2026-01-02 09:30:00")
+        self.assertEqual(merged.track_number, "7")
+
+    def test_apply_metadata_autofill_can_be_disabled(self) -> None:
+        options = ConversionOptions(
+            source_path=Path("."),
+            output_path=None,
+            metadata_autofill=False,
+        )
+        meta = AudioMetadata(title="Untouched")
+        merged = apply_metadata_autofill(
+            meta, Path("REC20260102_093000.wav"), options
+        )
+        self.assertEqual(merged.title, "Untouched")
+        self.assertEqual(merged.datetime_str, "")
 
 
 if __name__ == "__main__":

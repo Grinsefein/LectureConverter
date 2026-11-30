@@ -56,6 +56,10 @@ class TestLectureIndexDB(unittest.TestCase):
             assert rec is not None
             self.assertEqual(rec["set_id"], "")
             self.assertEqual(rec["meta_summary"], "")
+            # Archive columns are back-filled for legacy WAV-only rows.
+            self.assertEqual(rec["flac_path"], "")
+            self.assertEqual(rec["source_kind"], "wav")
+            self.assertEqual(rec["archive_state"], "")
 
             # Album sets table must exist and support CRUD
             aset = AlbumSet(
@@ -108,6 +112,45 @@ class TestLectureIndexDB(unittest.TestCase):
             self.assertEqual(rec["file_state"], "ok")
             self.assertEqual(rec["set_id"], "s1")
             self.assertEqual(rec["meta_summary"], "Fall Term | Romans")
+
+    def test_rekey_record_moves_source_from_wav_to_flac(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = LectureIndexDB(
+                Path(td) / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            db.upsert_record(
+                {
+                    "wav_path": "/w/a.wav",
+                    "rel_key": "a.wav",
+                    "mp3_path": "/m/a.mp3",
+                    "status": "converted",
+                    "wav_size": 1000,
+                    "wav_checksum": "wavsum",
+                }
+            )
+            record = db.get_record("/w/a.wav")
+            assert record is not None
+            rekeyed = db.rekey_record(
+                "/w/a.wav",
+                {
+                    **record,
+                    "wav_path": "/w/a.flac",
+                    "rel_key": "a.flac",
+                    "source_kind": "flac",
+                    "flac_path": "/w/a.flac",
+                    "flac_size": 900,
+                    "flac_checksum": "flacsum",
+                    "archive_state": "ok",
+                    "previous_wav_path": "/w/a.wav",
+                },
+            )
+            self.assertEqual(rekeyed["wav_path"], "/w/a.flac")
+            self.assertIsNone(db.get_record("/w/a.wav"))
+            moved = db.get_record("/w/a.flac")
+            assert moved is not None
+            self.assertEqual(moved["source_kind"], "flac")
+            self.assertEqual(moved["flac_size"], 900)
+            self.assertEqual(moved["previous_wav_path"], "/w/a.wav")
 
     def test_delete_missing_and_moved(self) -> None:
         with tempfile.TemporaryDirectory() as td:

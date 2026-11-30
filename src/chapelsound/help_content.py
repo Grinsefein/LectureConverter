@@ -12,7 +12,9 @@ the Auto Namer.
 
 ## Quick start
 
-1. Choose **One WAV file**, **Multiple WAV files**, or **All WAVs in a folder**.
+1. Choose **One audio file**, **Multiple audio files**, or **All audio files in a
+   folder**. Sources may be `.wav` or `.flac`; existing FLAC sources are already
+   the lossless master and only need the MP3 companion.
 2. Pick the source and (optionally) an output folder. By default the MP3 and
    FLAC are written next to each source file.
 3. Select a preset and click **Start** (or press **Ctrl+Enter**).
@@ -153,4 +155,8 @@ Deleting is previewed first; archive files are never expired.
 Settings live in the app data folder (`settings.json`), the index in
 `lecture_index.sqlite3`, and logs in `logs/`. Use **Open log folder** in the app
 to inspect details of any failure.
+
+This manual is also shipped as `docs/USER_MANUAL.md` and can be opened as HTML
+via **Help → Open Manual as HTML**, or saved anywhere with **Help → Save Manual
+as Markdown…**.
 """

@@ -291,6 +291,63 @@ class TestConverter(unittest.TestCase):
             self.assertEqual(rec["archive_state"], "lossless_failed")
             self.assertIn("FLAC archive failed", str(rec["notes"]))
 
+    def test_custom_naming_never_deletes_source_wav(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            wav = create_test_wav(src / "sermon.wav")
+            fake_ffmpeg = create_fake_ffmpeg(root / "bin", mode="success")
+            db = LectureIndexDB(
+                root / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            opts = ConversionOptions(
+                source_path=src,
+                output_path=None,
+                ffmpeg_exe=str(fake_ffmpeg),
+                naming_mode="custom",
+                naming_pattern="Lecture #",
+                naming_digits=2,
+                keep_flac=True,
+                delete_wav_after_verify=True,
+            )
+            delete_flags: list[bool] = []
+
+            def fake_archive(source_path, lossy_path, flac_path, options, **kwargs):
+                delete_flags.append(bool(kwargs.get("delete_source")))
+                flac_path.write_bytes(b"verified-flac-bytes")
+                return ArchiveResult(
+                    requested=True,
+                    ok=True,
+                    state="source_kept",
+                    flac_path=flac_path,
+                    flac_size=flac_path.stat().st_size,
+                    flac_checksum="flacsum",
+                    lossless_verified=True,
+                    lossy_verified=True,
+                    source_deleted=False,
+                )
+
+            with mock.patch(
+                "chapelsound.converter.run_archive", side_effect=fake_archive
+            ):
+                stats = run_conversion_job(
+                    opts,
+                    db,
+                    make_test_logger(),
+                    queue.Queue(),
+                    threading.Event(),
+                    target_files=[wav],
+                )
+
+            self.assertEqual(stats["converted"], 1)
+            self.assertEqual(delete_flags, [False])
+            self.assertTrue(wav.is_file())
+            # The WAV remains the indexed source because it was not removed.
+            rec = db.get_record(str(wav.resolve()))
+            assert rec is not None
+            self.assertEqual(rec["source_kind"], "wav")
+            self.assertEqual(rec["archive_state"], "source_kept")
+
     def test_mid_encode_cancellation_cleans_temp_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

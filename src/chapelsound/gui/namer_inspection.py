@@ -23,6 +23,7 @@ from chapelsound.config import (
 from chapelsound.db import LectureIndexDB
 from chapelsound.filename_regex import parse_source_filename, validate_source_regex
 from chapelsound.ffmpeg_runner import find_ffmpeg_executable
+from chapelsound.gui.tooltip import add_tooltip
 from chapelsound.models import AudioMetadata, ConversionOptions
 from chapelsound.namer.executor import execute_plan, expire_public_testimonies
 from chapelsound.namer.models import (
@@ -199,14 +200,23 @@ class NamerSettingsDialog(tk.Toplevel):
             ("Lecture Series Table (.txt):", self.series_table_var, "txt"),
         ]
 
+        field_help = {
+            "Source Folder (SD / Recorder):": "Folder the recorder writes new files into.",
+            "Recordings Folder:": "Library root where lectures are organised by week/series.",
+            "Public Testimony Folder:": "Public testimonies that expire after the retention period.",
+            "Testimony Archive Folder:": "Permanent archive checked before a public testimony is expired.",
+            "Testimony Table (.csv):": "Optional CSV mapping dates/periods to testimony speakers.",
+            "Lecture Series Table (.txt):": "Optional week-number to series-name mapping.",
+        }
+
         row_idx = 0
         for label_text, var, kind in dir_fields:
             ttk.Label(body, text=label_text).grid(
                 row=row_idx, column=0, sticky=tk.W, pady=3, padx=(0, 8)
             )
-            ttk.Entry(body, textvariable=var).grid(
-                row=row_idx, column=1, sticky="ew", pady=3
-            )
+            entry = ttk.Entry(body, textvariable=var)
+            entry.grid(row=row_idx, column=1, sticky="ew", pady=3)
+            add_tooltip(entry, field_help[label_text])
             if kind == "dir":
                 cmd = lambda v=var, t=label_text: self._browse_dir(v, t)
             elif kind == "csv":
@@ -229,8 +239,12 @@ class NamerSettingsDialog(tk.Toplevel):
         ttk.Label(body, text="Filename Regex:").grid(
             row=row_idx, column=0, sticky=tk.W, pady=(8, 2), padx=(0, 8)
         )
-        ttk.Entry(body, textvariable=self.regex_var).grid(
-            row=row_idx, column=1, columnspan=2, sticky="ew", pady=(8, 2)
+        regex_entry = ttk.Entry(body, textvariable=self.regex_var)
+        regex_entry.grid(row=row_idx, column=1, columnspan=2, sticky="ew", pady=(8, 2))
+        add_tooltip(
+            regex_entry,
+            "Regex used to parse recording date/time from filenames. Keep the "
+            "named groups (?P<date>...) and (?P<time>...).",
         )
         row_idx += 1
 
@@ -247,8 +261,12 @@ class NamerSettingsDialog(tk.Toplevel):
         ttk.Entry(test_row, textvariable=self.regex_sample_var, width=34).pack(
             side=tk.LEFT, padx=(6, 6)
         )
-        ttk.Button(test_row, text="Test Regex", command=self._test_regex).pack(
-            side=tk.LEFT
+        test_btn = ttk.Button(test_row, text="Test Regex", command=self._test_regex)
+        test_btn.pack(side=tk.LEFT)
+        add_tooltip(
+            test_btn,
+            "Parse the sample filename with the current regex and show the "
+            "detected date/time plus named groups.",
         )
         ttk.Label(
             test_row,
@@ -261,31 +279,49 @@ class NamerSettingsDialog(tk.Toplevel):
         nums_frame = ttk.Frame(body)
         nums_frame.grid(row=row_idx, column=0, columnspan=3, sticky="ew", pady=4)
         ttk.Label(nums_frame, text="Testimony max seconds:").pack(side=tk.LEFT)
-        ttk.Spinbox(
+        max_sec_spin = ttk.Spinbox(
             nums_frame,
             from_=1,
             to=86400,
             textvariable=self.testimony_max_sec_var,
             width=7,
-        ).pack(side=tk.LEFT, padx=(4, 14))
+        )
+        max_sec_spin.pack(side=tk.LEFT, padx=(4, 14))
+        add_tooltip(
+            max_sec_spin,
+            "Recordings at or below this length are classified as testimonies "
+            "(default 900 s = 15 min).",
+        )
 
         ttk.Label(nums_frame, text="Public testimony days:").pack(side=tk.LEFT)
-        ttk.Spinbox(
+        days_spin = ttk.Spinbox(
             nums_frame,
             from_=0,
             to=36500,
             textvariable=self.testimony_days_var,
             width=6,
-        ).pack(side=tk.LEFT, padx=(4, 14))
+        )
+        days_spin.pack(side=tk.LEFT, padx=(4, 14))
+        add_tooltip(
+            days_spin,
+            "Public testimonies older than this are expired once a verified "
+            "archive copy exists. Archive files are never deleted.",
+        )
 
         ttk.Label(nums_frame, text="Hour tolerance (min):").pack(side=tk.LEFT)
-        ttk.Spinbox(
+        tolerance_spin = ttk.Spinbox(
             nums_frame,
             from_=0,
             to=720,
             textvariable=self.hour_tolerance_var,
             width=5,
-        ).pack(side=tk.LEFT, padx=(4, 0))
+        )
+        tolerance_spin.pack(side=tk.LEFT, padx=(4, 0))
+        add_tooltip(
+            tolerance_spin,
+            "How far a recording time may drift from an hour slot before the "
+            "hour is flagged uncertain.",
+        )
         row_idx += 1
 
         ttk.Checkbutton(
@@ -587,6 +623,10 @@ class _InspectionRowWidgets:
                 command=lambda: on_type_changed(row_index),
             )
             rb.grid(row=grid_row, column=col_offset, padx=2, pady=3)
+            add_tooltip(
+                rb,
+                "L = lecture, T = testimony, S = special service, D = unused/delete",
+            )
             self._owned_widgets.append(rb)
 
         # Col 6: Selected type text label
@@ -660,6 +700,11 @@ class _InspectionRowWidgets:
                 width=18,
             )
             series_cb.pack(side=tk.LEFT, padx=(0, 6))
+            add_tooltip(
+                series_cb,
+                "Lecture series for this recording. Weeks with more than one "
+                "series are never guessed — choose the correct one manually.",
+            )
             series_cb.bind(
                 "<<ComboboxSelected>>",
                 lambda _e: self._on_lecture_meta_changed(self.row_index, True),
@@ -700,12 +745,18 @@ class _InspectionRowWidgets:
                 "<KeyRelease>",
                 lambda _e: self._on_testimony_changed(self.row_index, False),
             )
-            ttk.Checkbutton(
+            archive_chk = ttk.Checkbutton(
                 self.options_frame,
                 text="Archive immediately",
                 variable=self.archive_var,
                 command=lambda: self._on_testimony_changed(self.row_index, True),
-            ).pack(side=tk.LEFT)
+            )
+            archive_chk.pack(side=tk.LEFT)
+            add_tooltip(
+                archive_chk,
+                "Send this testimony straight to the archive instead of the "
+                "public folder.",
+            )
 
 
 class NamerInspectionDialog(tk.Toplevel):
@@ -793,6 +844,21 @@ class NamerInspectionDialog(tk.Toplevel):
         self.settings_btn.pack(side=tk.RIGHT, padx=(6, 0))
         self.rescan_btn = ttk.Button(toolbar, text="Rescan", command=self.rescan)
         self.rescan_btn.pack(side=tk.RIGHT)
+
+        add_tooltip(
+            self.expire_btn,
+            "Preview and then delete public testimonies older than the configured "
+            "age. A file is only removed when a verified archive copy exists.",
+        )
+        add_tooltip(
+            self.settings_btn,
+            "Configure source/output folders, filename regex, hour slots, and "
+            "testimony retention.",
+        )
+        add_tooltip(
+            self.rescan_btn,
+            "Re-read the source folder and rebuild the plan without closing this window.",
+        )
 
         # Status / warning banner
         self.banner_label = ttk.Label(
@@ -906,6 +972,22 @@ class NamerInspectionDialog(tk.Toplevel):
         )
         self.confirm_btn.pack(side=tk.RIGHT, padx=(0, 8))
 
+        add_tooltip(
+            self.delete_sources_chk,
+            "Remove each source file after its copy has been size- and "
+            "SHA-256-verified. Unused 'D' rows are never deleted.",
+        )
+        add_tooltip(
+            self.archive_after_copy_chk,
+            "After organizing, encode a verified FLAC master plus MP3 for every "
+            "copied WAV and remove the copied WAV once both pass verification.",
+        )
+        add_tooltip(
+            self.confirm_btn,
+            "Apply the plan: copy/rename, optionally archive, then delete sources "
+            "if enabled.",
+        )
+
     def _on_hscroll(self, *args: object) -> None:
         self.canvas.xview(*args)
         self.header_canvas.xview(*args)
@@ -1007,7 +1089,7 @@ class NamerInspectionDialog(tk.Toplevel):
         self.existing_index = existing_index
 
         if not self.rows:
-            self.banner_var.set("No .wav files found in the configured source folder.")
+            self.banner_var.set("No audio files found in the configured source folder.")
             self._update_confirm_state()
             self.after_idle(self._sync_header_columns)
             return
@@ -1053,6 +1135,16 @@ class NamerInspectionDialog(tk.Toplevel):
         )
         if uncertain_count:
             notes.append(f"{uncertain_count} lecture(s) have uncertain hour assignment.")
+        ambiguous_series = sum(
+            1
+            for r in self.rows
+            if r.rec_type == "L" and "choose the series manually" in r.status_note
+        )
+        if ambiguous_series:
+            notes.append(
+                f"{ambiguous_series} lecture(s) are in a week with multiple series — "
+                "choose the series in the row dropdown."
+            )
         self.banner_var.set("  |  ".join(notes))
 
     def _refresh_duplicate_highlights(self) -> None:
@@ -1238,7 +1330,7 @@ class NamerInspectionDialog(tk.Toplevel):
             parts: list[str] = []
             if delete_sources:
                 parts.append(
-                    "Source WAV files for copied L/S/T rows will be deleted AFTER copy & SHA-256 verification."
+                    "Source files for copied L/S/T rows will be deleted AFTER copy & SHA-256 verification."
                 )
             if delete_d_count:
                 parts.append(
@@ -1394,6 +1486,7 @@ class NamerInspectionDialog(tk.Toplevel):
             config.testimony_public_days,
             logger=self.logger,
             dry_run=True,
+            db=self.db,
         )
         if preview.preview_files:
             listed = "\n".join(p.name for p in preview.preview_files[:20])
@@ -1411,6 +1504,7 @@ class NamerInspectionDialog(tk.Toplevel):
             config.testimony_archive_dir,
             config.testimony_public_days,
             logger=self.logger,
+            db=self.db,
         )
         msg = (
             f"Expired deleted: {len(res.deleted_files)}\n"

@@ -346,6 +346,13 @@ def plan_batch(
             status_notes.append("Date from mtime (name did not match)")
         if remembered:
             status_notes.append("Remembered as Unused")
+        if rec_type == "L":
+            week = week_number(parsed.recorded_at)
+            week_series = existing_index.week_series.get(week, [])
+            if len(week_series) > 1 and week not in series_table:
+                status_notes.append(
+                    "Multiple series this week — choose the series manually"
+                )
 
         if rec_type == "T":
             testimony_name = testimony_matcher.claim_name(parsed.recorded_at)

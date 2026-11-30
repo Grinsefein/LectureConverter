@@ -234,3 +234,34 @@ class TestNamerPlanner(unittest.TestCase):
                 rows, by_name[f1.name], cfg, idx, recompute_indices_and_hours=True, sep="\\"
             )
             self.assertTrue(by_name[f1.name].generated_rel_path.startswith("!Boldness\\"))
+
+    def test_multiple_series_in_week_requires_manual_choice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            src.mkdir()
+            (rec / "w02 Series A").mkdir(parents=True)
+            (rec / "w02 Series B").mkdir(parents=True)
+            (rec / "w02 Series A" / "Jan06_hour1_SeriesA_01.wav").write_bytes(b"x")
+
+            recording = src / "REC20260106_093000.wav"
+            recording.write_bytes(b"wav")
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=rec,
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+            )
+            rows, available, _idx = plan_batch(
+                cfg,
+                duration_provider=lambda _p: 2500.0,
+                sep="\\",
+            )
+            row = next(r for r in rows if r.old_name == recording.name)
+            self.assertEqual(row.rec_type, "L")
+            # No automatic disambiguation: fall back to the placeholder series.
+            self.assertEqual(row.series, "UnknownSeries")
+            self.assertIn("choose the series manually", row.status_note)
+            self.assertIn("Series A", available)
+            self.assertIn("Series B", available)

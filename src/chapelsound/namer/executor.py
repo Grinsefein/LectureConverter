@@ -404,17 +404,73 @@ def _infer_testimony_date(month_abbr: str, day: int, mtime_year: int, today: dat
         return None
 
 
-def _find_archive_counterpart(entry: Path, archive_dir: Path) -> Path | None:
-    """Return a usable archive copy for a public testimony, or ``None``."""
-    same_name = archive_dir / entry.name
-    if same_name.is_file() and same_name.stat().st_size > 0:
-        return same_name
+_UNVERIFIED_ARCHIVE_STATES = frozenset(
+    {
+        "encode_failed",
+        "lossless_failed",
+        "lossy_failed",
+        "cancelled",
+        "missing",
+        "inaccessible",
+    }
+)
 
+
+def _lookup_archive_record(db: LectureIndexDB, path: Path) -> dict[str, object] | None:
+    for key in (str(path), str(path.resolve())):
+        try:
+            record = db.get_record(key)
+        except Exception:  # the index must never block retention
+            return None
+        if record is not None:
+            return record
+    return None
+
+
+def _archive_copy_is_verified(
+    db: LectureIndexDB | None, candidate: Path, size: int
+) -> bool:
+    """Check the index when it knows this archive file.
+
+    Files outside the index fall back to the non-empty size check.  Indexed
+    files must not be marked as a failed/cancelled archive, and their recorded
+    size must match when one is known.
+    """
+    if db is None:
+        return True
+    record = _lookup_archive_record(db, candidate)
+    if record is None:
+        return True
+    if str(record.get("archive_state") or "") in _UNVERIFIED_ARCHIVE_STATES:
+        return False
+    suffix = candidate.suffix.lower()
+    if suffix == ".flac" and record.get("flac_size") not in (None, ""):
+        return int(record["flac_size"]) == size
+    if suffix == ".wav" and record.get("wav_size") not in (None, ""):
+        return int(record["wav_size"]) == size
+    return True
+
+
+def _find_archive_counterpart(
+    entry: Path, archive_dir: Path, db: LectureIndexDB | None = None
+) -> Path | None:
+    """Return a usable, verified archive copy for a public testimony, or ``None``."""
+    candidates = [archive_dir / entry.name]
     if entry.suffix.lower() == ".wav":
         # Modern archives keep the verified lossless master instead of a WAV.
-        flac_copy = archive_dir / entry.with_suffix(".flac").name
-        if flac_copy.is_file() and flac_copy.stat().st_size > 0:
-            return flac_copy
+        candidates.append(archive_dir / entry.with_suffix(".flac").name)
+
+    for candidate in candidates:
+        try:
+            if not candidate.is_file():
+                continue
+            size = candidate.stat().st_size
+        except OSError:
+            continue
+        if size <= 0:
+            continue
+        if _archive_copy_is_verified(db, candidate, size):
+            return candidate
     return None
 
 
@@ -425,11 +481,14 @@ def expire_public_testimonies(
     today: date | None = None,
     logger: logging.Logger | None = None,
     dry_run: bool = False,
+    db: LectureIndexDB | None = None,
 ) -> ExpiryResult:
     """Delete public testimonies older than ``days`` iff an archive copy exists.
 
     Both ``.wav`` and the newer ``.flac`` / ``.mp3`` outputs are recognised.
-    With ``dry_run=True`` nothing is removed; the candidates are returned in
+    When ``db`` is supplied, indexed archive copies must also be marked as
+    successfully archived (and match their recorded size).  With
+    ``dry_run=True`` nothing is removed; the candidates are returned in
     ``preview_files`` instead.
     """
     if (
@@ -479,7 +538,7 @@ def expire_public_testimonies(
             continue
 
         try:
-            archive_copy = _find_archive_counterpart(entry, archive_dir)
+            archive_copy = _find_archive_counterpart(entry, archive_dir, db)
         except OSError as exc:
             errors.append((entry, str(exc)))
             continue

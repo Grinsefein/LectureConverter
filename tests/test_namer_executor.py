@@ -246,6 +246,96 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertFalse(wav_public.exists())
             self.assertTrue(mp3_public.is_file())
 
+    def test_expire_requires_verified_archive_when_indexed(self) -> None:
+        logger = make_test_logger("test_namer_expiry_verified")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pub_dir = root / "pub"
+            arch_dir = root / "arch"
+            pub_dir.mkdir()
+            arch_dir.mkdir()
+            db = LectureIndexDB(root / "idx.sqlite", logger, journal_mode="DELETE")
+            dec_ts = datetime(2025, 12, 10, 12, 0).timestamp()
+
+            def public(name: str) -> Path:
+                path = pub_dir / name
+                path.write_bytes(b"public")
+                os.utime(path, (dec_ts, dec_ts))
+                return path
+
+            def archive(name: str, data: bytes = b"archive") -> Path:
+                path = arch_dir / name
+                path.write_bytes(data)
+                os.utime(path, (dec_ts, dec_ts))
+                return path
+
+            # Verified archive record -> deletable.
+            verified_public = public("Dec10_Testimony_Alice.flac")
+            verified_archive = archive("Dec10_Testimony_Alice.flac")
+            db.upsert_record(
+                {
+                    "wav_path": str(verified_archive),
+                    "rel_key": verified_archive.name,
+                    "mp3_path": "",
+                    "status": "converted",
+                    "archive_state": "ok",
+                    "flac_size": verified_archive.stat().st_size,
+                }
+            )
+
+            # Failed archive record -> keep even though the file exists.
+            failed_public = public("Dec10_Testimony_Bob.flac")
+            failed_archive = archive("Dec10_Testimony_Bob.flac")
+            db.upsert_record(
+                {
+                    "wav_path": str(failed_archive),
+                    "rel_key": failed_archive.name,
+                    "mp3_path": "",
+                    "status": "failed",
+                    "archive_state": "lossless_failed",
+                    "flac_size": failed_archive.stat().st_size,
+                }
+            )
+
+            # Verified state but stale size -> keep.
+            stale_public = public("Dec10_Testimony_Carol.flac")
+            stale_archive = archive("Dec10_Testimony_Carol.flac")
+            db.upsert_record(
+                {
+                    "wav_path": str(stale_archive),
+                    "rel_key": stale_archive.name,
+                    "mp3_path": "",
+                    "status": "converted",
+                    "archive_state": "ok",
+                    "flac_size": stale_archive.stat().st_size + 5,
+                }
+            )
+
+            preview = expire_public_testimonies(
+                pub_dir,
+                arch_dir,
+                days=30,
+                today=date(2026, 1, 15),
+                logger=logger,
+                dry_run=True,
+                db=db,
+            )
+            self.assertEqual(preview.preview_files, (verified_public,))
+            self.assertEqual(preview.deleted_files, ())
+
+            res = expire_public_testimonies(
+                pub_dir,
+                arch_dir,
+                days=30,
+                today=date(2026, 1, 15),
+                logger=logger,
+                db=db,
+            )
+            self.assertEqual(res.deleted_files, (verified_public,))
+            self.assertFalse(verified_public.exists())
+            self.assertTrue(failed_public.is_file())
+            self.assertTrue(stale_public.is_file())
+
     def test_load_settings_validates_namer_keys(self) -> None:
         logger = make_test_logger("test_namer_settings")
         with tempfile.TemporaryDirectory() as td:

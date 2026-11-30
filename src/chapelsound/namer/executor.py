@@ -6,13 +6,23 @@ from collections.abc import Callable
 import contextlib
 from datetime import date, datetime
 import logging
+import os
 from pathlib import Path
 import re
 import shutil
 import threading
 
+from chapelsound.archive import run_archive
+from chapelsound.autotag import metadata_from_planned_file
 from chapelsound.db import LectureIndexDB
+from chapelsound.ffmpeg_runner import (
+    build_ffmpeg_command,
+    probe_audio_duration,
+    run_ffmpeg_cancellable,
+)
 from chapelsound.fs_utils import compute_sha256_cancellable
+from chapelsound.metadata import write_audio_metadata
+from chapelsound.models import AudioMetadata, ConversionOptions
 from chapelsound.namer.models import (
     ExecutionResult,
     ExpiryResult,
@@ -23,7 +33,7 @@ from chapelsound.namer.models import (
 from chapelsound.namer.naming import MONTH_NAME_TO_NUM
 
 _TESTIMONY_FILE_RE = re.compile(
-    r"^([A-Za-z]{3})(\d{2})_Testimony_.+\.wav$", re.IGNORECASE
+    r"^([A-Za-z]{3})(\d{2})_Testimony_.+\.(wav|flac|mp3)$", re.IGNORECASE
 )
 
 
@@ -95,6 +105,79 @@ def _relative_target(edited_rel_path: str) -> Path:
     return Path(*parts)
 
 
+def archive_copied_destination(
+    dest: Path,
+    options: ConversionOptions,
+    *,
+    cancel_event: threading.Event | None = None,
+    logger: logging.Logger | None = None,
+    metadata: AudioMetadata | None = None,
+) -> list[Path]:
+    """Turn a copied WAV into a verified FLAC + lossy pair.
+
+    Returns the surviving output paths.  Raises on any encode or verification
+    failure so the caller keeps the source WAV and reports the row as failed.
+    """
+    if (
+        dest.suffix.lower() != ".wav"
+        or not options.keep_flac
+        or options.output_format == "flac"
+    ):
+        return []
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Cancelled")
+
+    lossy = dest.with_suffix(options.output_extension)
+    flac = dest.with_suffix(".flac")
+    tmp_lossy = lossy.with_name(
+        f".{lossy.stem}.{os.getpid()}_{threading.get_ident()}.tmp{lossy.suffix}"
+    )
+    creation_flags = 0x08000000 if os.name == "nt" else 0
+    cmd = build_ffmpeg_command(dest, tmp_lossy, options)
+    duration = probe_audio_duration(dest, options.ffmpeg_exe, cancel_event)
+    try:
+        returncode, stderr_text, was_cancelled = run_ffmpeg_cancellable(
+            cmd,
+            creation_flags,
+            cancel_event or threading.Event(),
+            total_duration=duration,
+            progress_callback=None,
+        )
+        if was_cancelled:
+            raise InterruptedError("Cancelled")
+        if returncode != 0 or not tmp_lossy.is_file():
+            reason = (stderr_text or f"ffmpeg exited with code {returncode}").splitlines()[-1]
+            raise OSError(f"Could not encode {lossy.name}: {reason}")
+
+        if metadata is not None:
+            try:
+                write_audio_metadata(tmp_lossy, metadata)
+            except Exception as exc:
+                if logger:
+                    logger.warning("Could not tag %s: %s", lossy.name, exc)
+
+        tmp_lossy.replace(lossy)
+        result = run_archive(
+            dest,
+            lossy,
+            flac,
+            options,
+            logger=logger,
+            cancel_event=cancel_event,
+            metadata=metadata,
+            delete_source=True,
+        )
+        if not result.ok:
+            with contextlib.suppress(OSError):
+                lossy.unlink()
+            raise OSError(f"Archive verification failed for {dest.name}: {result.notes}")
+        return [lossy, flac]
+    finally:
+        with contextlib.suppress(OSError):
+            if tmp_lossy.exists():
+                tmp_lossy.unlink()
+
+
 def execute_plan(
     rows: list[PlannedFile],
     config: NamerConfig,
@@ -104,6 +187,7 @@ def execute_plan(
     cancel_event: threading.Event | None = None,
     progress_callback: Callable[[int, int, str], None] | None = None,
     logger: logging.Logger | None = None,
+    archive_options: ConversionOptions | None = None,
 ) -> ExecutionResult:
     """Execute verified copies, unused persistence, and safe source deletions."""
     outcomes: list[FileActionOutcome] = []
@@ -226,6 +310,22 @@ def execute_plan(
                         verified_dest,
                     )
 
+            archive_outputs: list[Path] = []
+            if archive_options is not None:
+                row_meta = metadata_from_planned_file(
+                    row, archive_options.metadata_template
+                )
+                for dest in actual_dests:
+                    archive_outputs.extend(
+                        archive_copied_destination(
+                            dest,
+                            archive_options,
+                            cancel_event=cancel_event,
+                            logger=logger,
+                            metadata=row_meta,
+                        )
+                    )
+
             if db is not None:
                 db.unmark_namer_unused(row.source_key)
 
@@ -238,12 +338,15 @@ def execute_plan(
                     logger.info("Auto Namer deleted verified source: %s", row.source_path)
 
             copied_count += 1
+            surviving_dests = tuple(
+                d for d in actual_dests if d.exists()
+            ) + tuple(archive_outputs)
             outcomes.append(
                 FileActionOutcome(
                     source_path=row.source_path,
                     rec_type=row.rec_type,
                     action="copied",
-                    destinations=tuple(actual_dests),
+                    destinations=surviving_dests,
                     source_deleted=src_deleted,
                 )
             )
@@ -301,14 +404,34 @@ def _infer_testimony_date(month_abbr: str, day: int, mtime_year: int, today: dat
         return None
 
 
+def _find_archive_counterpart(entry: Path, archive_dir: Path) -> Path | None:
+    """Return a usable archive copy for a public testimony, or ``None``."""
+    same_name = archive_dir / entry.name
+    if same_name.is_file() and same_name.stat().st_size > 0:
+        return same_name
+
+    if entry.suffix.lower() == ".wav":
+        # Modern archives keep the verified lossless master instead of a WAV.
+        flac_copy = archive_dir / entry.with_suffix(".flac").name
+        if flac_copy.is_file() and flac_copy.stat().st_size > 0:
+            return flac_copy
+    return None
+
+
 def expire_public_testimonies(
     testimony_dir: Path | None,
     archive_dir: Path | None,
     days: int,
     today: date | None = None,
     logger: logging.Logger | None = None,
+    dry_run: bool = False,
 ) -> ExpiryResult:
-    """Delete public testimonies older than ``days`` iff an archive copy exists."""
+    """Delete public testimonies older than ``days`` iff an archive copy exists.
+
+    Both ``.wav`` and the newer ``.flac`` / ``.mp3`` outputs are recognised.
+    With ``dry_run=True`` nothing is removed; the candidates are returned in
+    ``preview_files`` instead.
+    """
     if (
         testimony_dir is None
         or archive_dir is None
@@ -320,6 +443,7 @@ def expire_public_testimonies(
 
     ref_today = today or date.today()
     deleted: list[Path] = []
+    preview: list[Path] = []
     skipped_no_archive: list[Path] = []
     errors: list[tuple[Path, str]] = []
 
@@ -354,14 +478,29 @@ def expire_public_testimonies(
         if age_days <= days:
             continue
 
-        archive_copy = archive_dir / entry.name
-        if not archive_copy.is_file():
+        try:
+            archive_copy = _find_archive_counterpart(entry, archive_dir)
+        except OSError as exc:
+            errors.append((entry, str(exc)))
+            continue
+        if archive_copy is None:
             skipped_no_archive.append(entry)
             if logger:
                 logger.warning(
-                    "Skipping public testimony expiry for %s (no archive copy at %s)",
+                    "Skipping public testimony expiry for %s (no archive copy in %s)",
                     entry,
-                    archive_copy,
+                    archive_dir,
+                )
+            continue
+
+        if dry_run:
+            preview.append(entry)
+            if logger:
+                logger.info(
+                    "Would expire public testimony (%d days old): %s (archive: %s)",
+                    age_days,
+                    entry,
+                    archive_copy.name,
                 )
             continue
 
@@ -381,4 +520,5 @@ def expire_public_testimonies(
         deleted_files=tuple(deleted),
         skipped_no_archive=tuple(skipped_no_archive),
         errors=tuple(errors),
+        preview_files=tuple(preview),
     )

@@ -32,6 +32,12 @@ class LectureIndexDB:
         "file_state": "TEXT NOT NULL DEFAULT 'new'",
         "previous_wav_path": "TEXT NOT NULL DEFAULT ''",
         "old_mp3_path": "TEXT NOT NULL DEFAULT ''",
+        "flac_path": "TEXT NOT NULL DEFAULT ''",
+        "flac_size": "INTEGER",
+        "flac_checksum": "TEXT NOT NULL DEFAULT ''",
+        "source_kind": "TEXT NOT NULL DEFAULT 'wav'",
+        "archive_state": "TEXT NOT NULL DEFAULT ''",
+        "archive_verified_at": "TEXT NOT NULL DEFAULT ''",
         "set_id": "TEXT NOT NULL DEFAULT ''",
         "meta_summary": "TEXT NOT NULL DEFAULT ''",
         "notes": "TEXT NOT NULL DEFAULT ''",
@@ -164,6 +170,12 @@ class LectureIndexDB:
                 file_state TEXT NOT NULL DEFAULT 'new',
                 previous_wav_path TEXT NOT NULL DEFAULT '',
                 old_mp3_path TEXT NOT NULL DEFAULT '',
+                flac_path TEXT NOT NULL DEFAULT '',
+                flac_size INTEGER,
+                flac_checksum TEXT NOT NULL DEFAULT '',
+                source_kind TEXT NOT NULL DEFAULT 'wav',
+                archive_state TEXT NOT NULL DEFAULT '',
+                archive_verified_at TEXT NOT NULL DEFAULT '',
                 set_id TEXT NOT NULL DEFAULT '',
                 meta_summary TEXT NOT NULL DEFAULT '',
                 notes TEXT NOT NULL DEFAULT '',
@@ -237,6 +249,12 @@ class LectureIndexDB:
             str(r.get("file_state") or "new"),
             str(r.get("previous_wav_path") or ""),
             str(r.get("old_mp3_path") or ""),
+            str(r.get("flac_path") or ""),
+            int(r["flac_size"]) if r.get("flac_size") is not None else None,
+            str(r.get("flac_checksum") or ""),
+            str(r.get("source_kind") or ("flac" if str(r["wav_path"]).lower().endswith(".flac") else "wav")),
+            str(r.get("archive_state") or ""),
+            str(r.get("archive_verified_at") or ""),
             str(r.get("set_id") or ""),
             str(r.get("meta_summary") or ""),
             str(r.get("notes") or ""),
@@ -249,9 +267,10 @@ class LectureIndexDB:
             wav_path, rel_key, mp3_path, wav_size, wav_mtime_ns, wav_checksum,
             mp3_size, mp3_checksum, encode_profile, preset_name, status,
             availability, file_state, previous_wav_path, old_mp3_path,
-            set_id, meta_summary, notes, last_error, updated_at
+            flac_path, flac_size, flac_checksum, source_kind, archive_state,
+            archive_verified_at, set_id, meta_summary, notes, last_error, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(wav_path) DO UPDATE SET
             rel_key = excluded.rel_key,
             mp3_path = excluded.mp3_path,
@@ -267,6 +286,12 @@ class LectureIndexDB:
             file_state = excluded.file_state,
             previous_wav_path = excluded.previous_wav_path,
             old_mp3_path = excluded.old_mp3_path,
+            flac_path = excluded.flac_path,
+            flac_size = excluded.flac_size,
+            flac_checksum = excluded.flac_checksum,
+            source_kind = excluded.source_kind,
+            archive_state = excluded.archive_state,
+            archive_verified_at = excluded.archive_verified_at,
             set_id = excluded.set_id,
             meta_summary = excluded.meta_summary,
             notes = excluded.notes,
@@ -305,6 +330,20 @@ class LectureIndexDB:
                     [(p,) for p in wav_paths],
                 )
         return len(wav_paths)
+
+    def rekey_record(self, old_path: str, record: dict[str, object]) -> dict[str, object]:
+        """Replace the primary source key, e.g. WAV -> FLAC after archiving."""
+        now = self.now_iso()
+        stored = dict(record)
+        stored.setdefault("updated_at", now)
+        if not stored["updated_at"]:
+            stored["updated_at"] = now
+        row_tuple = self._normalize_record_tuple(stored, now)
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            with conn:
+                conn.execute("DELETE FROM lectures WHERE wav_path = ?", (old_path,))
+                conn.execute(self._UPSERT_SQL, row_tuple)
+        return stored
 
     def delete_missing_and_moved(self) -> int:
         with self._lock, contextlib.closing(self._connect()) as conn:

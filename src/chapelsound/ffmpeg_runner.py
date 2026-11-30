@@ -115,6 +115,24 @@ def probe_audio_duration(
     return None
 
 
+def build_audio_filter_chain(
+    options: ConversionOptions, *, apply_filters: bool = True
+) -> str:
+    """Return the ffmpeg ``-af`` filter chain used for the lossy output.
+
+    ``apply_filters=False`` is useful for an unprocessed lossless archive:
+    channel selection is still honoured, but speech cleanup is skipped.
+    """
+    filters: list[str] = []
+    if options.left_channel_only:
+        # XR16 stereo recordings often carry the only usable mic on the left
+        # channel. Plain -ac 1 would average L+R and lose 6 dB.
+        filters.append("pan=mono|c0=c0")
+    if apply_filters and options.audio_filter.strip():
+        filters.append(options.audio_filter.strip())
+    return ",".join(filters)
+
+
 def build_ffmpeg_command(
     wav_path: Path, output_target: Path, options: ConversionOptions
 ) -> list[str]:
@@ -139,15 +157,9 @@ def build_ffmpeg_command(
     ]
     if fmt.format_id == "mp3":
         cmd.extend(["-id3v2_version", "3"])
-    filters: list[str] = []
-    if options.left_channel_only:
-        # XR16 stereo recordings often carry the only usable mic on the left
-        # channel. Plain -ac 1 would average L+R and lose 6 dB.
-        filters.append("pan=mono|c0=c0")
-    if options.audio_filter.strip():
-        filters.append(options.audio_filter.strip())
+    filters = build_audio_filter_chain(options)
     if filters:
-        cmd.extend(["-af", ",".join(filters)])
+        cmd.extend(["-af", filters])
     if options.left_channel_only:
         cmd.extend(["-ac", "1"])
     elif options.channels in (1, 2):
@@ -165,6 +177,61 @@ def build_ffmpeg_command(
 
     muxer = {"mp3": "mp3", "opus": "ogg", "m4a": "ipod", "ogg": "ogg", "flac": "flac"}
     cmd.extend(["-f", muxer.get(fmt.format_id, fmt.format_id), str(output_target)])
+    return cmd
+
+
+def build_archive_command(
+    source_path: Path,
+    output_target: Path,
+    options: ConversionOptions,
+    *,
+    apply_filters: bool = False,
+) -> list[str]:
+    """Build a lossless FLAC archive command.
+
+    By default the archive is a bit-identical source master: no speech
+    filters, no channel or sample-rate changes.  ``apply_filters=True`` is
+    available for users who prefer a processed master.
+    """
+    cmd = [
+        options.ffmpeg_exe,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-nostats",
+        "-progress",
+        "pipe:1",
+        "-y",
+        "-i",
+        str(source_path),
+        "-vn",
+        "-map",
+        "0:a:0",
+        "-map_metadata",
+        "0",
+    ]
+    filters = build_audio_filter_chain(options, apply_filters=apply_filters)
+    if filters:
+        cmd.extend(["-af", filters])
+    if apply_filters:
+        if options.left_channel_only:
+            cmd.extend(["-ac", "1"])
+        elif options.channels in (1, 2):
+            cmd.extend(["-ac", str(options.channels)])
+        if options.sample_rate in ("32000", "44100", "48000"):
+            cmd.extend(["-ar", options.sample_rate])
+    cmd.extend(
+        [
+            "-codec:a",
+            "flac",
+            "-compression_level",
+            str(options.flac_compression),
+            "-f",
+            "flac",
+            str(output_target),
+        ]
+    )
     return cmd
 
 

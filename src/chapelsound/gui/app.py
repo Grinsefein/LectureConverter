@@ -64,6 +64,7 @@ from chapelsound.gui.dialogs import (
     NamingDialog,
     TranscriptionDialog,
 )
+from chapelsound.gui.manual import ManualDialog, open_manual_in_browser
 from chapelsound.gui.metadata_dialog import (
     MetadataEditorDialog,
     SUPPORTED_TAG_EXTENSIONS,
@@ -81,6 +82,7 @@ from chapelsound.models import (
 )
 from chapelsound.namer.executor import expire_public_testimonies
 from chapelsound.namer.models import NamerConfig
+from chapelsound.gui.tooltip import add_tooltip
 from chapelsound.scanner import scan_wav_files_into_index
 from chapelsound.transcriber import run_transcription_job
 
@@ -170,6 +172,18 @@ class LectureConverterApp:
             value=bool(self.settings["left_channel_only"])
         )
         self.workers_var = tk.IntVar(value=int(self.settings["workers"]))
+        self.keep_flac_var = tk.BooleanVar(
+            value=bool(self.settings.get("keep_flac_archive", True))
+        )
+        self.delete_wav_var = tk.BooleanVar(
+            value=bool(self.settings.get("delete_wav_after_verify", True))
+        )
+        self.archive_filters_var = tk.BooleanVar(
+            value=bool(self.settings.get("archive_apply_filters", False))
+        )
+        self.flac_compression_var = tk.StringVar(
+            value=str(self.settings.get("flac_compression", "5"))
+        )
 
         self.selected_wav_files: list[Path] = [
             Path(p)
@@ -299,6 +313,19 @@ class LectureConverterApp:
             command=lambda: self._expire_namer_testimonies_now(silent=False),
         )
         menubar.add_cascade(label="Auto Namer", menu=namer_menu)
+
+        help_menu = tk.Menu(menubar, tearoff=False)
+        help_menu.add_command(
+            label="User Manual", accelerator="F1", command=self._open_user_manual
+        )
+        help_menu.add_command(
+            label="Keyboard Shortcuts", command=self._show_shortcuts
+        )
+        help_menu.add_separator()
+        help_menu.add_command(
+            label="Open Manual as HTML", command=self._open_manual_html
+        )
+        menubar.add_cascade(label="Help", menu=help_menu)
         self.root.configure(menu=menubar)
 
         self.main_frame = ttk.Frame(self.root, padding=12)
@@ -512,7 +539,15 @@ class LectureConverterApp:
         )
 
         ttk.Label(enc_row1, text="Workers:").pack(side=tk.LEFT)
-        self.workers_spin = ttk.Spinbox(
+        add_tooltip(self.start_btn, "Start converting selected files (Ctrl+Enter)")
+        add_tooltip(self.cancel_btn, "Cancel the currently running conversion job")
+        add_tooltip(self.workers_spin, "Number of parallel conversion worker threads")
+        add_tooltip(self.force_chk, "Re-encode files even if a valid MP3 companion already exists")
+        add_tooltip(self.af_entry, "FFmpeg audio filter string (e.g. speech cleanup / dynamics)")
+        add_tooltip(self.keep_flac_chk, "Keep a verified lossless FLAC master next to each MP3")
+        add_tooltip(self.flac_level_spin, "FLAC compression level (0 = fastest, 5 = default, 12 = smallest)")
+        add_tooltip(self.delete_wav_chk, "Delete source WAV only after both MP3 and FLAC pass integrity verification")
+        add_tooltip(self.archive_filters_chk, "Apply speech/audio filters to the FLAC master as well (default off)")
             enc_row1,
             from_=1,
             to=16,
@@ -549,6 +584,40 @@ class LectureConverterApp:
             command=self._on_manual_encoding_change,
         )
         self.left_only_chk.pack(side=tk.LEFT, padx=(10, 0))
+
+        archive_row = ttk.Frame(self.adv_enc_frame)
+        archive_row.pack(fill=tk.X, pady=(6, 0))
+        self.keep_flac_chk = ttk.Checkbutton(
+            archive_row,
+            text="Keep lossless FLAC archive",
+            variable=self.keep_flac_var,
+            command=self._schedule_persist_settings,
+        )
+        self.keep_flac_chk.pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(archive_row, text="FLAC level:").pack(side=tk.LEFT)
+        self.flac_level_spin = ttk.Spinbox(
+            archive_row,
+            from_=0,
+            to=12,
+            width=4,
+            textvariable=self.flac_compression_var,
+            command=self._schedule_persist_settings,
+        )
+        self.flac_level_spin.pack(side=tk.LEFT, padx=(4, 14))
+        self.delete_wav_chk = ttk.Checkbutton(
+            archive_row,
+            text="Delete source WAV after both outputs verify",
+            variable=self.delete_wav_var,
+            command=self._schedule_persist_settings,
+        )
+        self.delete_wav_chk.pack(side=tk.LEFT, padx=(0, 12))
+        self.archive_filters_chk = ttk.Checkbutton(
+            archive_row,
+            text="Apply speech filters to FLAC too",
+            variable=self.archive_filters_var,
+            command=self._schedule_persist_settings,
+        )
+        self.archive_filters_chk.pack(side=tk.LEFT)
 
         enc_row2 = ttk.Frame(self.adv_enc_frame)
         enc_row2.pack(fill=tk.X, pady=(6, 0))
@@ -873,6 +942,10 @@ class LectureConverterApp:
         self.root.bind("<F5>", lambda _e: self._on_f5_scan())
         self.root.bind("<Control-f>", self._on_ctrl_f_focus)
         self.root.bind("<Control-F>", self._on_ctrl_f_focus)
+        self.root.bind("<F1>", lambda _e: self._open_user_manual())
+        self.root.bind("<Control-o>", lambda _e: self._browse_source_files())
+        self.root.bind("<Control-O>", lambda _e: self._browse_source_dir())
+        self.root.bind("<Control-comma>", lambda _e: self._open_namer_settings())
 
         ysb = ttk.Scrollbar(
             table_container, orient=tk.VERTICAL, command=self.tree.yview
@@ -1247,6 +1320,28 @@ class LectureConverterApp:
 
         NamerSettingsDialog(self.root, self.settings, _on_saved)
 
+    def _open_user_manual(self) -> None:
+        ManualDialog(self.root)
+
+    def _open_manual_html(self) -> None:
+        open_manual_in_browser()
+
+    def _show_shortcuts(self) -> None:
+        messagebox.showinfo(
+            "Keyboard Shortcuts",
+            "Ctrl+Enter   Start conversion\n"
+            "Esc          Cancel / close\n"
+            "F1           Open the user manual\n"
+            "F5           Rescan source folder\n"
+            "Ctrl+F       Focus search\n"
+            "Ctrl+A       Select all index rows\n"
+            "Delete       Remove selected index rows\n"
+            "Ctrl+O       Choose source files\n"
+            "Ctrl+Shift+O Choose source folder\n"
+            "Ctrl+,       Auto Namer settings",
+            parent=self.root,
+        )
+
     def _expire_namer_testimonies_now(self, silent: bool = False) -> None:
         cfg = NamerConfig.from_settings(self.settings)
         if cfg.testimony_dir is None or cfg.testimony_archive_dir is None:
@@ -1258,6 +1353,25 @@ class LectureConverterApp:
                     parent=self.root,
                 )
             return
+        if not silent:
+            preview = expire_public_testimonies(
+                cfg.testimony_dir,
+                cfg.testimony_archive_dir,
+                cfg.testimony_public_days,
+                logger=self.logger,
+                dry_run=True,
+            )
+            if preview.preview_files:
+                listed = "\n".join(p.name for p in preview.preview_files[:20])
+                if len(preview.preview_files) > 20:
+                    listed += f"\n… and {len(preview.preview_files) - 20} more"
+                if not messagebox.askyesno(
+                    "Expire Public Testimonies?",
+                    f"{len(preview.preview_files)} public file(s) are old enough and "
+                    f"have an archive copy:\n\n{listed}\n\nDelete them?",
+                    parent=self.root,
+                ):
+                    return
         res = expire_public_testimonies(
             cfg.testimony_dir,
             cfg.testimony_archive_dir,
@@ -1715,6 +1829,10 @@ class LectureConverterApp:
             "left_channel_only": bool(self.left_channel_only_var.get()),
             "workers": workers,
             "output_format": self._current_format().format_id,
+            "keep_flac_archive": bool(self.keep_flac_var.get()),
+            "flac_compression": str(self.flac_compression_var.get() or "5"),
+            "archive_apply_filters": bool(self.archive_filters_var.get()),
+            "delete_wav_after_verify": bool(self.delete_wav_var.get()),
             "naming_mode": self.naming_mode_var.get(),
             "naming_pattern": self.naming_pattern_var.get(),
             "naming_start": self._naming_int(self.naming_start_var, 1, 0, 999999),
@@ -1731,6 +1849,9 @@ class LectureConverterApp:
             "active_set_id": self.active_set_id,
             "metadata_template": self.metadata_template.to_dict(),
             "metadata_auto_track": bool(self.metadata_auto_track_var.get()),
+            "metadata_autofill": bool(
+                self.settings.get("metadata_autofill", True)
+            ),
             "metadata_track_start": self.metadata_track_start,
             "metadata_title_from_filename": self.metadata_title_from_filename,
             "transcription_enabled": bool(self.transcribe_enabled_var.get()),
@@ -1765,6 +1886,9 @@ class LectureConverterApp:
             ),
             "namer_autoopen_on_drive_insert": bool(
                 self.settings.get("namer_autoopen_on_drive_insert", False)
+            ),
+            "namer_archive_after_copy": bool(
+                self.settings.get("namer_archive_after_copy", True)
             ),
         }
 
@@ -2709,6 +2833,13 @@ class LectureConverterApp:
                 workers=DEFAULT_WORKERS,
                 ffmpeg_exe=ffmpeg_exe,
                 output_format="mp3",
+                keep_flac=bool(self.keep_flac_var.get()),
+                flac_compression=str(self.flac_compression_var.get() or "5"),
+                archive_apply_filters=bool(self.archive_filters_var.get()),
+                delete_wav_after_verify=bool(self.delete_wav_var.get()),
+                metadata_autofill=bool(
+                    self.settings.get("metadata_autofill", True)
+                ),
                 naming_mode=self.naming_mode_var.get(),
                 naming_pattern=self.naming_pattern_var.get(),
                 naming_start=self._naming_int(self.naming_start_var, 1, 0, 999999),
@@ -2776,6 +2907,16 @@ class LectureConverterApp:
             workers=workers,
             ffmpeg_exe=ffmpeg_exe,
             output_format=fmt.format_id,
+            keep_flac=bool(self.keep_flac_var.get()),
+            flac_compression=(
+                str(self.flac_compression_var.get())
+                if str(self.flac_compression_var.get()).isdigit()
+                and 0 <= int(str(self.flac_compression_var.get())) <= 12
+                else "5"
+            ),
+            archive_apply_filters=bool(self.archive_filters_var.get()),
+            delete_wav_after_verify=bool(self.delete_wav_var.get()),
+            metadata_autofill=bool(self.settings.get("metadata_autofill", True)),
             naming_mode=self.naming_mode_var.get(),
             naming_pattern=self.naming_pattern_var.get(),
             naming_start=self._naming_int(self.naming_start_var, 1, 0, 999999),

@@ -12,7 +12,7 @@ from chapelsound.db import LectureIndexDB
 from chapelsound.fs_utils import (
     build_output_destinations,
     compute_sha256_cancellable,
-    find_wav_files,
+    find_source_files,
     is_cloud_only_stat,
     safe_rel_key,
 )
@@ -281,6 +281,60 @@ def scan_wav_files_into_index(
     missing_candidates: dict[str, dict[str, object]] = {}
     missing_by_sig: dict[tuple[int, str], list[dict[str, object]]] = {}
 
+    def _archive_fields(rec: dict[str, object]) -> dict[str, object]:
+        """Describe the lossless archive that belongs to a source record."""
+        raw_source = str(rec.get("wav_path") or "")
+        if not raw_source:
+            return {}
+        source = Path(raw_source)
+        if source.suffix.lower() == ".flac":
+            return {
+                "source_kind": "flac",
+                "flac_path": str(source),
+                "flac_size": rec.get("wav_size"),
+                "flac_checksum": str(rec.get("wav_checksum") or ""),
+                "archive_state": "source",
+            }
+        flac = source.with_suffix(".flac")
+        try:
+            exists = flac.is_file()
+        except OSError:
+            exists = False
+        if not exists:
+            return {
+                "source_kind": "wav",
+                "flac_path": "",
+                "flac_size": None,
+                "flac_checksum": "",
+                "archive_state": (
+                    "missing"
+                    if str(rec.get("status") or "") in ("converted", "skipped")
+                    else "none"
+                ),
+            }
+        try:
+            st = flac.stat()
+        except OSError:
+            return {"source_kind": "wav", "archive_state": "inaccessible"}
+        reusable = (
+            str(rec.get("flac_path") or "") == str(flac)
+            and rec.get("flac_size") == st.st_size
+        )
+        checksum = str(rec.get("flac_checksum") or "") if reusable else ""
+        if not checksum and deep_verify and cancel_event is not None:
+            checksum = compute_sha256_cancellable(flac, cancel_event) or ""
+        return {
+            "source_kind": "wav",
+            "flac_path": str(flac),
+            "flac_size": st.st_size,
+            "flac_checksum": checksum,
+            "archive_state": "ok" if checksum else "present",
+        }
+
+    def _decorate_archive(records: list[dict[str, object]]) -> None:
+        for rec in records:
+            rec.update(_archive_fields(rec))
+
     def _flush_pending(include_moved: bool = False) -> None:
         nonlocal records_to_upsert
         if not records_to_upsert:
@@ -306,6 +360,7 @@ def scan_wav_files_into_index(
         if not batch:
             return
         try:
+            _decorate_archive(batch)
             db.batch_upsert(batch)
         except Exception:
             logger.exception("Could not flush scan results to SQLite")
@@ -358,7 +413,7 @@ def scan_wav_files_into_index(
             wav_files = [source_path.resolve()]
             is_partial = True
         else:
-            wav_files = find_wav_files(source_path, logger, cancel_event)
+            wav_files = find_source_files(source_path, logger, cancel_event)
 
         if cancel_event is not None and cancel_event.is_set():
             logger.warning("Scan cancelled by user.")
@@ -380,6 +435,29 @@ def scan_wav_files_into_index(
         existing_map = db.get_records_map()
         active_wav_paths = {str(p) for p in wav_files}
         now_iso = db.now_iso()
+
+        # WAV -> FLAC promotion: a source WAV may already have been replaced by
+        # its verified sibling FLAC (for example after an earlier converter run
+        # or an external archival tool).  Move the in-memory record to the FLAC
+        # key so the normal scan updates it instead of creating a duplicate.
+        stale_old_keys: list[str] = []
+        if not is_partial:
+            for old_key in list(existing_map):
+                if old_key in active_wav_paths:
+                    continue
+                old_path = Path(old_key)
+                if old_path.suffix.lower() != ".wav":
+                    continue
+                flac_path = old_path.with_suffix(".flac")
+                if str(flac_path) not in active_wav_paths:
+                    continue
+                promoted = dict(existing_map[old_key])
+                promoted["previous_wav_path"] = old_key
+                promoted["source_kind"] = "flac"
+                promoted["flac_path"] = str(flac_path)
+                existing_map[str(flac_path)] = promoted
+                del existing_map[old_key]
+                stale_old_keys.append(old_key)
 
         if not is_partial:
             for wav_str, rec in existing_map.items():
@@ -946,6 +1024,9 @@ def scan_wav_files_into_index(
                 }
             )
 
+        if stale_old_keys and not (cancel_event is not None and cancel_event.is_set()):
+            db.delete_records(stale_old_keys)
+        _decorate_archive(records_to_upsert)
         db.batch_upsert(records_to_upsert)
         records_to_upsert.clear()
         logger.info(

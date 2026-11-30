@@ -119,6 +119,7 @@ class NamerConfig:
     hour_slots: tuple[HourSlot, ...] = field(default_factory=default_hour_slots)
     hour_tolerance_min: int = DEFAULT_NAMER_HOUR_TOLERANCE_MIN
     autoopen_on_drive_insert: bool = False
+    archive_after_copy: bool = True
 
     @classmethod
     def from_settings(cls, settings: dict[str, object]) -> NamerConfig:
@@ -167,6 +168,7 @@ class NamerConfig:
             autoopen_on_drive_insert=bool(
                 settings.get("namer_autoopen_on_drive_insert", False)
             ),
+            archive_after_copy=bool(settings.get("namer_archive_after_copy", True)),
         )
 
 
@@ -230,3 +232,4 @@ class ExpiryResult:
     deleted_files: tuple[Path, ...]
     skipped_no_archive: tuple[Path, ...]
     errors: tuple[tuple[Path, str], ...]
+    preview_files: tuple[Path, ...] = ()

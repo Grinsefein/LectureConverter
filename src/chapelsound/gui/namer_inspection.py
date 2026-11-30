@@ -21,6 +21,9 @@ from chapelsound.config import (
     DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
 )
 from chapelsound.db import LectureIndexDB
+from chapelsound.filename_regex import parse_source_filename, validate_source_regex
+from chapelsound.ffmpeg_runner import find_ffmpeg_executable
+from chapelsound.models import AudioMetadata, ConversionOptions
 from chapelsound.namer.executor import execute_plan, expire_public_testimonies
 from chapelsound.namer.models import (
     ExecutionResult,
@@ -37,6 +40,42 @@ from chapelsound.namer.planner import (
     plan_batch,
     regenerate_batch_paths,
 )
+
+
+def _archive_options_from_settings(settings: dict[str, object]) -> ConversionOptions:
+    """Use the main converter's current encoding settings for Auto Namer output."""
+    raw_template = settings.get("metadata_template")
+    template = (
+        AudioMetadata.from_dict(raw_template)
+        if isinstance(raw_template, dict)
+        else None
+    )
+    try:
+        channels = int(settings.get("channels", 1))
+    except (TypeError, ValueError):
+        channels = 1
+    if channels not in (0, 1, 2):
+        channels = 1
+    return ConversionOptions(
+        source_path=Path("."),
+        output_path=None,
+        preset_id=str(settings.get("preset_id", "basic")),
+        quality=str(settings.get("quality", "4")),
+        channels=channels,
+        sample_rate=str(settings.get("sample_rate", "source")),
+        audio_filter=str(settings.get("audio_filter", "")),
+        left_channel_only=bool(settings.get("left_channel_only", False)),
+        workers=1,
+        ffmpeg_exe=find_ffmpeg_executable() or "ffmpeg",
+        output_format=str(settings.get("output_format", "mp3")),
+        keep_flac=True,
+        flac_compression=str(settings.get("flac_compression", "5")),
+        archive_apply_filters=bool(settings.get("archive_apply_filters", False)),
+        delete_wav_after_verify=True,
+        naming_mode="source",
+        metadata_template=template,
+        metadata_autofill=bool(settings.get("metadata_autofill", True)),
+    )
 
 
 def _type_display_label(rec_type: RecordingType, delete_unused: bool) -> str:
@@ -122,6 +161,8 @@ class NamerSettingsDialog(tk.Toplevel):
         self.regex_var = tk.StringVar(
             value=str(settings.get("namer_filename_regex", DEFAULT_NAMER_FILENAME_REGEX))
         )
+        self.regex_sample_var = tk.StringVar(value="REC20260102_093000.wav")
+        self.regex_result_var = tk.StringVar(value="")
         self.testimony_max_sec_var = tk.StringVar(
             value=str(
                 settings.get(
@@ -198,6 +239,23 @@ class NamerSettingsDialog(tk.Toplevel):
             text="Must contain named groups (?P<date>\\d{8}) and (?P<time>\\d{6}).",
             foreground="#555555",
         ).grid(row=row_idx, column=1, columnspan=2, sticky=tk.W, pady=(0, 6))
+        row_idx += 1
+
+        test_row = ttk.Frame(body)
+        test_row.grid(row=row_idx, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+        ttk.Label(test_row, text="Test sample:").pack(side=tk.LEFT)
+        ttk.Entry(test_row, textvariable=self.regex_sample_var, width=34).pack(
+            side=tk.LEFT, padx=(6, 6)
+        )
+        ttk.Button(test_row, text="Test Regex", command=self._test_regex).pack(
+            side=tk.LEFT
+        )
+        ttk.Label(
+            test_row,
+            textvariable=self.regex_result_var,
+            foreground="#225522",
+            wraplength=520,
+        ).pack(side=tk.LEFT, padx=(10, 0), fill=tk.X, expand=True)
         row_idx += 1
 
         nums_frame = ttk.Frame(body)
@@ -324,6 +382,25 @@ class NamerSettingsDialog(tk.Toplevel):
 
     def _reset_default_slots(self) -> None:
         self._populate_slot_rows([dict(item) for item in DEFAULT_NAMER_HOUR_SLOTS])
+
+    def _test_regex(self) -> None:
+        pattern = self.regex_var.get().strip()
+        sample = self.regex_sample_var.get().strip()
+        error = validate_source_regex(pattern)
+        if error:
+            self.regex_result_var.set(error)
+            return
+        parsed = parse_source_filename(sample, pattern, 0.0)
+        if not parsed.matched:
+            self.regex_result_var.set(
+                "No match (the planner would fall back to the file's modified time)."
+            )
+            return
+        groups = ", ".join(f"{k}={v}" for k, v in parsed.groups.items())
+        self.regex_result_var.set(
+            f"Match: {parsed.recorded_at:%Y-%m-%d %H:%M:%S}"
+            + (f"  ({groups})" if groups else "")
+        )
 
     def _browse_dir(self, var: tk.StringVar, title: str) -> None:
         initial = var.get().strip() or str(Path.home())
@@ -678,6 +755,9 @@ class NamerInspectionDialog(tk.Toplevel):
         self.source_label_var = tk.StringVar(value="Source: (Not configured)")
         self.banner_var = tk.StringVar(value="")
         self.delete_sources_var = tk.BooleanVar(value=False)
+        self.archive_after_copy_var = tk.BooleanVar(
+            value=bool(self._get_settings().get("namer_archive_after_copy", True))
+        )
         self.progress_status_var = tk.StringVar(value="Ready")
 
         self._build_ui()
@@ -796,6 +876,16 @@ class NamerInspectionDialog(tk.Toplevel):
             variable=self.delete_sources_var,
         )
         self.delete_sources_chk.pack(anchor=tk.W)
+
+        self.archive_after_copy_chk = ttk.Checkbutton(
+            bottom,
+            text="After copy: build verified FLAC + MP3 (removes the copied WAV when both verify)",
+            variable=self.archive_after_copy_var,
+            command=lambda: self._on_save_settings(
+                {"namer_archive_after_copy": bool(self.archive_after_copy_var.get())}
+            ),
+        )
+        self.archive_after_copy_chk.pack(anchor=tk.W)
 
         prog_row = ttk.Frame(outer)
         prog_row.pack(fill=tk.X, pady=(6, 0))
@@ -1182,6 +1272,7 @@ class NamerInspectionDialog(tk.Toplevel):
         self.settings_btn.configure(state=state)
         self.expire_btn.configure(state=state)
         self.delete_sources_chk.configure(state=state)
+        self.archive_after_copy_chk.configure(state=state)
         self.close_btn.configure(text="Cancel" if running else "Close", state=tk.NORMAL)
         self._update_confirm_state()
 
@@ -1202,6 +1293,10 @@ class NamerInspectionDialog(tk.Toplevel):
         def _progress(done: int, total: int, label: str) -> None:
             self._exec_queue.put(("progress", done, total, label))
 
+        archive_options: ConversionOptions | None = None
+        if self.archive_after_copy_var.get() and config.archive_after_copy:
+            archive_options = _archive_options_from_settings(self._get_settings())
+
         result = execute_plan(
             rows,
             config,
@@ -1210,6 +1305,7 @@ class NamerInspectionDialog(tk.Toplevel):
             cancel_event=self._cancel_event,
             progress_callback=_progress,
             logger=self.logger,
+            archive_options=archive_options,
         )
         self._exec_queue.put(("done", result))
 
@@ -1292,6 +1388,24 @@ class NamerInspectionDialog(tk.Toplevel):
                 parent=self,
             )
             return
+        preview = expire_public_testimonies(
+            config.testimony_dir,
+            config.testimony_archive_dir,
+            config.testimony_public_days,
+            logger=self.logger,
+            dry_run=True,
+        )
+        if preview.preview_files:
+            listed = "\n".join(p.name for p in preview.preview_files[:20])
+            if len(preview.preview_files) > 20:
+                listed += f"\n… and {len(preview.preview_files) - 20} more"
+            if not messagebox.askyesno(
+                "Expire Public Testimonies?",
+                f"{len(preview.preview_files)} public file(s) are old enough and "
+                f"have an archive copy:\n\n{listed}\n\nDelete them?",
+                parent=self,
+            ):
+                return
         res: ExpiryResult = expire_public_testimonies(
             config.testimony_dir,
             config.testimony_archive_dir,

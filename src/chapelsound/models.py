@@ -230,6 +230,12 @@ class ConversionOptions:
     workers: int = 2
     ffmpeg_exe: str = "ffmpeg"
     output_format: str = "mp3"
+    # Lossless archive pipeline.  The FLAC archive is an unprocessed source
+    # master by default; the selected lossy format remains the small output.
+    keep_flac: bool = True
+    flac_compression: str = "5"
+    archive_apply_filters: bool = False
+    delete_wav_after_verify: bool = True
     naming_mode: str = "source"
     naming_pattern: str = ""
     naming_start: int = 1
@@ -237,6 +243,7 @@ class ConversionOptions:
     naming_digits: int = 1
     embed_metadata: bool = False
     metadata_template: AudioMetadata | None = None
+    metadata_autofill: bool = True
     metadata_auto_track: bool = False
     metadata_track_start: int = 1
     metadata_title_from_filename: bool = True

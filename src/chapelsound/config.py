@@ -9,10 +9,10 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import queue
-import re
 import shutil
 import sys
 
+from chapelsound.filename_regex import validate_source_regex
 from chapelsound.models import AudioMetadata, AudioPreset, OutputFormat
 
 
@@ -194,14 +194,9 @@ def _validate_namer_regex(raw: object) -> str:
     pattern = str(raw or "").strip()
     if not pattern:
         return DEFAULT_NAMER_FILENAME_REGEX
-    try:
-        compiled = re.compile(pattern, re.IGNORECASE)
-    except re.error:
-        return DEFAULT_NAMER_FILENAME_REGEX
-    if "date" not in compiled.groupindex or "time" not in compiled.groupindex:
+    if validate_source_regex(pattern) is not None:
         return DEFAULT_NAMER_FILENAME_REGEX
     return pattern
-
 # ---------------------------------------------------------------------------
 # Single source of truth for file states
 # ---------------------------------------------------------------------------
@@ -649,6 +644,10 @@ def default_settings() -> dict[str, object]:
         "left_channel_only": False,
         "workers": DEFAULT_WORKERS,
         "output_format": DEFAULT_OUTPUT_FORMAT,
+        "keep_flac_archive": True,
+        "flac_compression": "5",
+        "archive_apply_filters": False,
+        "delete_wav_after_verify": True,
         "naming_mode": "source",
         "naming_pattern": "",
         "naming_start": 1,
@@ -666,6 +665,7 @@ def default_settings() -> dict[str, object]:
         "active_set_id": "",
         "metadata_template": AudioMetadata().to_dict(),
         "metadata_auto_track": False,
+        "metadata_autofill": True,
         "metadata_track_start": 1,
         "metadata_title_from_filename": True,
         # Optional transcription defaults
@@ -693,6 +693,7 @@ def default_settings() -> dict[str, object]:
         "namer_hour_slots": [dict(item) for item in DEFAULT_NAMER_HOUR_SLOTS],
         "namer_hour_tolerance_min": DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
         "namer_autoopen_on_drive_insert": False,
+        "namer_archive_after_copy": True,
     }
 
 
@@ -802,6 +803,16 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
             "left_channel_only": bool(data.get("left_channel_only", False)),
             "workers": _safe_int("workers", DEFAULT_WORKERS, 1, 16),
             "output_format": output_format,
+            "keep_flac_archive": bool(data.get("keep_flac_archive", True)),
+            "flac_compression": str(
+                _safe_int("flac_compression", 5, 0, 12)
+            ),
+            "archive_apply_filters": bool(
+                data.get("archive_apply_filters", False)
+            ),
+            "delete_wav_after_verify": bool(
+                data.get("delete_wav_after_verify", True)
+            ),
             "naming_mode": naming_mode,
             "naming_pattern": str(data.get("naming_pattern", "")),
             "naming_start": _safe_int("naming_start", 1, 0, 999999),
@@ -818,6 +829,7 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
             "active_set_id": str(data.get("active_set_id", "")),
             "metadata_template": meta_tpl.to_dict(),
             "metadata_auto_track": bool(data.get("metadata_auto_track", False)),
+            "metadata_autofill": bool(data.get("metadata_autofill", True)),
             "metadata_track_start": _safe_int("metadata_track_start", 1, 1, 9999),
             "metadata_title_from_filename": bool(
                 data.get("metadata_title_from_filename", True)
@@ -877,6 +889,9 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
             ),
             "namer_autoopen_on_drive_insert": bool(
                 data.get("namer_autoopen_on_drive_insert", False)
+            ),
+            "namer_archive_after_copy": bool(
+                data.get("namer_archive_after_copy", True)
             ),
         }
     except Exception as exc:

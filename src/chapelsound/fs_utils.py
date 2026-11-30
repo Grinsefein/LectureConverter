@@ -252,6 +252,116 @@ def find_wav_files(
     return wav_files
 
 
+SOURCE_AUDIO_SUFFIXES = (".wav", ".flac")
+
+
+def find_source_files(
+    source_path: Path,
+    logger: logging.Logger,
+    cancel_event: threading.Event | None = None,
+) -> list[Path]:
+    """Walk ``source_path`` for source audio files (``.wav`` or ``.flac``).
+
+    A ``.flac`` that shares its stem with a ``.wav`` in the same folder is the
+    archive of that WAV, not an additional source, so it is skipped.  This
+    makes the transition to FLAC-as-source after WAV deletion automatic.
+    """
+    candidates: list[Path] = []
+
+    def _on_walk_error(exc: OSError) -> None:
+        logger.warning("Skipping inaccessible folder during scan: %s", exc)
+
+    for root_str, dirs, files in os.walk(source_path, onerror=_on_walk_error):
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        dirs.sort()
+        root_path = Path(root_str)
+        for name in sorted(files):
+            if not name.lower().endswith(SOURCE_AUDIO_SUFFIXES):
+                continue
+            candidate = root_path / name
+            try:
+                if candidate.is_file():
+                    candidates.append(candidate)
+            except OSError:
+                continue
+
+    wav_stems = {
+        p.with_suffix("").as_posix().lower()
+        for p in candidates
+        if p.suffix.lower() == ".wav"
+    }
+    result: list[Path] = []
+    for path in candidates:
+        if path.suffix.lower() == ".flac":
+            if path.with_suffix("").as_posix().lower() in wav_stems:
+                # Lossless archive next to its still-present WAV source.
+                continue
+        result.append(path)
+    return result
+
+
+def resolve_archive_destination(
+    source_path: Path,
+    source_root: Path,
+    output_root: Path | None,
+    options: ConversionOptions,
+    index: int = 0,
+) -> Path:
+    """Resolve the lossless FLAC destination that belongs to ``source_path``."""
+    if source_path.suffix.lower() == ".flac":
+        # The source itself is already the lossless archive.
+        return source_path
+
+    custom = options.naming_mode == "custom"
+    if custom:
+        stem = format_output_stem(
+            source_path,
+            options.naming_pattern,
+            index,
+            options.naming_start,
+            options.naming_step,
+            options.naming_digits,
+        )
+        filename = stem + ".flac"
+        if output_root is None:
+            return source_path.with_name(filename)
+        return (output_root / filename).resolve()
+
+    if output_root is None:
+        return source_path.with_suffix(".flac")
+    try:
+        if source_root.is_dir() and source_path.is_relative_to(source_root):
+            rel_out = source_path.relative_to(source_root).with_suffix(".flac")
+            return (output_root / rel_out).resolve()
+    except ValueError:
+        pass
+    return (output_root / source_path.with_suffix(".flac").name).resolve()
+
+
+def build_archive_destinations(
+    source_files: list[Path],
+    source_root: Path,
+    output_root: Path | None,
+    options: ConversionOptions,
+) -> list[Path]:
+    """Pre-compute FLAC archive destinations, avoiding duplicate names."""
+    destinations: list[Path] = []
+    used: set[str] = set()
+    for index, source_path in enumerate(source_files):
+        dest = resolve_archive_destination(
+            source_path, source_root, output_root, options, index
+        )
+        base = dest
+        counter = 2
+        while str(dest).lower() in used:
+            dest = base.with_name(f"{base.stem} ({counter}){base.suffix}")
+            counter += 1
+        used.add(str(dest).lower())
+        destinations.append(dest)
+    return destinations
+
+
 def format_bytes(size: int | None) -> str:
     if size is None or size < 0:
         return "-"

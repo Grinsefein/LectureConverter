@@ -191,6 +191,61 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertTrue(old_no_arch.is_file())
             self.assertTrue(recent.is_file())
 
+    def test_expire_supports_flac_public_and_wav_to_flac_archive_and_dry_run(self) -> None:
+        logger = make_test_logger("test_namer_expiry_flac")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pub_dir = root / "pub"
+            arch_dir = root / "arch"
+            pub_dir.mkdir()
+            arch_dir.mkdir()
+
+            # Public FLAC with matching archive FLAC -> deletable.
+            flac_public = pub_dir / "Dec10_Testimony_Alice.flac"
+            flac_public.write_bytes(b"flac")
+            (arch_dir / "Dec10_Testimony_Alice.flac").write_bytes(b"flac")
+            dec_ts = datetime(2025, 12, 10, 12, 0).timestamp()
+            os.utime(flac_public, (dec_ts, dec_ts))
+
+            # Public WAV whose archive is the verified FLAC master -> deletable.
+            wav_public = pub_dir / "Dec11_Testimony_Bob.wav"
+            wav_public.write_bytes(b"wav")
+            (arch_dir / "Dec11_Testimony_Bob.flac").write_bytes(b"flac")
+            dec11_ts = datetime(2025, 12, 11, 12, 0).timestamp()
+            os.utime(wav_public, (dec11_ts, dec11_ts))
+
+            # MP3 with only a WAV archive -> not a matching pair, keep.
+            mp3_public = pub_dir / "Dec12_Testimony_Carol.mp3"
+            mp3_public.write_bytes(b"mp3")
+            (arch_dir / "Dec12_Testimony_Carol.wav").write_bytes(b"wav")
+            os.utime(mp3_public, (dec_ts, dec_ts))
+
+            dry = expire_public_testimonies(
+                pub_dir,
+                arch_dir,
+                days=30,
+                today=date(2026, 1, 15),
+                logger=logger,
+                dry_run=True,
+            )
+            self.assertEqual(set(dry.preview_files), {flac_public, wav_public})
+            self.assertEqual(dry.deleted_files, ())
+            self.assertTrue(flac_public.is_file())
+            self.assertTrue(wav_public.is_file())
+
+            res = expire_public_testimonies(
+                pub_dir,
+                arch_dir,
+                days=30,
+                today=date(2026, 1, 15),
+                logger=logger,
+            )
+            self.assertEqual(set(res.deleted_files), {flac_public, wav_public})
+            self.assertEqual(res.skipped_no_archive, (mp3_public,))
+            self.assertFalse(flac_public.exists())
+            self.assertFalse(wav_public.exists())
+            self.assertTrue(mp3_public.is_file())
+
     def test_load_settings_validates_namer_keys(self) -> None:
         logger = make_test_logger("test_namer_settings")
         with tempfile.TemporaryDirectory() as td:

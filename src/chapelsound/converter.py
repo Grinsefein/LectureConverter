@@ -13,6 +13,8 @@ import subprocess
 import threading
 import time
 
+from chapelsound.archive import run_archive
+from chapelsound.autotag import apply_metadata_autofill
 from chapelsound.db import LectureIndexDB
 from chapelsound.ffmpeg_runner import (
     build_ffmpeg_command,
@@ -20,9 +22,10 @@ from chapelsound.ffmpeg_runner import (
     run_ffmpeg_cancellable,
 )
 from chapelsound.fs_utils import (
+    build_archive_destinations,
     build_output_destinations,
     compute_sha256_cancellable,
-    find_wav_files,
+    find_source_files,
     format_bytes,
     is_cloud_only_stat,
     safe_rel_key,
@@ -57,7 +60,7 @@ def _build_track_metadata(
         meta.track_number = f"{track_num}/{total_tracks}"
     if wav_checksum and not meta.source_sha256.strip():
         meta.source_sha256 = wav_checksum
-    return meta
+    return apply_metadata_autofill(meta, wav_path, options)
 
 
 def run_conversion_job(
@@ -109,11 +112,14 @@ def run_conversion_job(
             wav_files = [source_path.resolve()]
             is_targeted = True
         else:
-            wav_files = find_wav_files(source_path, logger, cancel_event)
+            wav_files = find_source_files(source_path, logger, cancel_event)
 
         stats["found"] = len(wav_files)
         total_files = max(stats["found"], 1)
         computed_destinations = build_output_destinations(
+            wav_files, source_path, output_path, options
+        )
+        archive_destinations = build_archive_destinations(
             wav_files, source_path, output_path, options
         )
         if target_destinations:
@@ -171,6 +177,12 @@ def run_conversion_job(
                 else safe_rel_key(wav_path, source_path)
             )
             mp3_path = destinations[idx - 1]
+            flac_path = archive_destinations[idx - 1]
+            want_archive = (
+                options.keep_flac
+                and options.output_format != "flac"
+                and flac_path.resolve() != mp3_path.resolve()
+            )
 
             ui_queue.put(("current", f"[{idx}/{stats['found']}] {rel_key}"))
 
@@ -394,6 +406,7 @@ def run_conversion_job(
                     conversion_note = f"Converted ({preset_name})"
                     set_id_val = str((cached or {}).get("set_id") or "")
                     meta_summary_val = str((cached or {}).get("meta_summary") or "")
+                    track_meta: AudioMetadata | None = None
 
                     if options.embed_metadata:
                         track_meta = _build_track_metadata(
@@ -444,37 +457,120 @@ def run_conversion_job(
                                     )
                                     conversion_note += f"; transcript error: {tr_exc}"
 
+                    archive_result = None
+                    if want_archive:
+                        # Only delete the WAV when the FLAC replaces it in the
+                        # same folder, so the index can keep pointing at a real
+                        # source file after re-keying.
+                        same_folder = (
+                            flac_path.parent.resolve() == wav_path.parent.resolve()
+                        )
+                        may_delete = (
+                            options.delete_wav_after_verify
+                            and options.naming_mode == "source"
+                            and same_folder
+                            and not post_is_cloud
+                        )
+                        ui_queue.put(
+                            (
+                                "current",
+                                f"[{idx}/{stats['found']}] Verifying archive {flac_path.name}...",
+                            )
+                        )
+                        archive_result = run_archive(
+                            wav_path,
+                            mp3_path,
+                            flac_path,
+                            options,
+                            logger=logger,
+                            cancel_event=cancel_event,
+                            metadata=track_meta,
+                            delete_source=may_delete,
+                        )
+                        if archive_result.ok:
+                            conversion_note += (
+                                " + FLAC archive (verified)"
+                                if not archive_result.source_deleted
+                                else " + FLAC archive (WAV removed)"
+                            )
+                        else:
+                            conversion_note += f"; FLAC archive failed: {archive_result.notes}"
+
                     mp3_size = mp3_path.stat().st_size
                     mp3_sum = compute_sha256_cancellable(mp3_path, cancel_event) or ""
 
                     logger.info("Converted %s (%s)", rel_key, format_bytes(mp3_size))
                     if not mp3_sum and cancel_event.is_set():
                         conversion_note += "; checksum deferred (cancelled)"
-                    rec = db.upsert_record(
-                        {
-                            "wav_path": wav_key,
-                            "rel_key": rel_key,
-                            "mp3_path": str(mp3_path),
-                            "wav_size": post_st.st_size,
-                            "wav_mtime_ns": post_st.st_mtime_ns,
-                            "wav_checksum": wav_checksum,
-                            "mp3_size": mp3_size,
-                            "mp3_checksum": mp3_sum,
-                            "encode_profile": encode_profile,
-                            "preset_name": preset_name,
-                            "status": "converted",
-                            "availability": "cloud_only" if post_is_cloud else "local",
-                            "file_state": "ok",
-                            "previous_wav_path": str(
-                                (cached or {}).get("previous_wav_path") or ""
-                            ),
-                            "old_mp3_path": "",
-                            "set_id": set_id_val,
-                            "meta_summary": meta_summary_val,
-                            "notes": conversion_note,
-                            "last_error": None,
+
+                    flac_fields: dict[str, object] = {}
+                    record_key = wav_key
+                    record_rel_key = rel_key
+                    record_size = post_st.st_size
+                    record_mtime = post_st.st_mtime_ns
+                    record_checksum = wav_checksum
+                    if archive_result is not None and archive_result.ok:
+                        flac_fields = {
+                            "flac_path": str(archive_result.flac_path or ""),
+                            "flac_size": archive_result.flac_size,
+                            "flac_checksum": archive_result.flac_checksum,
+                            "archive_state": archive_result.state,
+                            "archive_verified_at": db.now_iso(),
                         }
-                    )
+                        if archive_result.source_deleted and archive_result.flac_path:
+                            flac_path_final = archive_result.flac_path
+                            try:
+                                flac_st = flac_path_final.stat()
+                                record_key = str(flac_path_final)
+                                record_rel_key = safe_rel_key(
+                                    flac_path_final, source_path
+                                )
+                                record_size = flac_st.st_size
+                                record_mtime = flac_st.st_mtime_ns
+                                record_checksum = archive_result.flac_checksum
+                            except OSError:
+                                pass
+                            flac_fields["source_kind"] = "flac"
+                            flac_fields["previous_wav_path"] = wav_key
+                    elif want_archive:
+                        flac_fields = {
+                            "flac_path": str(flac_path),
+                            "flac_size": None,
+                            "flac_checksum": "",
+                            "archive_state": (
+                                archive_result.state if archive_result else "skipped"
+                            ),
+                        }
+
+                    record = {
+                        **(cached or {}),
+                        "wav_path": record_key,
+                        "rel_key": record_rel_key,
+                        "mp3_path": str(mp3_path),
+                        "wav_size": record_size,
+                        "wav_mtime_ns": record_mtime,
+                        "wav_checksum": record_checksum,
+                        "mp3_size": mp3_size,
+                        "mp3_checksum": mp3_sum,
+                        "encode_profile": encode_profile,
+                        "preset_name": preset_name,
+                        "status": "converted",
+                        "availability": "cloud_only" if post_is_cloud else "local",
+                        "file_state": "ok",
+                        "previous_wav_path": str(
+                            (cached or {}).get("previous_wav_path") or ""
+                        ),
+                        "old_mp3_path": "",
+                        "set_id": set_id_val,
+                        "meta_summary": meta_summary_val,
+                        "notes": conversion_note,
+                        "last_error": None,
+                        **flac_fields,
+                    }
+                    if record_key != wav_key:
+                        rec = db.rekey_record(wav_key, record)
+                    else:
+                        rec = db.upsert_record(record)
                     _finish_item(rec, "converted")
                 else:
                     err_msg = stderr_text or f"ffmpeg exited with code {returncode}"

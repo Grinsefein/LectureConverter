@@ -6,6 +6,7 @@ from datetime import date, datetime
 import os
 import re
 
+from chapelsound.filename_regex import parse_source_filename
 from chapelsound.fs_utils import INVALID_FILENAME_CHARS, sanitize_filename
 from chapelsound.namer.models import ParsedFilename, PlannedFile
 
@@ -88,31 +89,11 @@ def parse_recording_filename(
     fallback_mtime: float,
 ) -> ParsedFilename:
     """Parse recording date/time from filename; fall back to file mtime on mismatch."""
-    try:
-        pattern = re.compile(regex_pattern, re.IGNORECASE)
-        match = pattern.match(filename)
-    except re.error:
-        match = None
-
-    if match is not None:
-        groups = match.groupdict()
-        date_str = groups.get("date")
-        time_str = groups.get("time")
-        if date_str and time_str:
-            try:
-                recorded_at = datetime.strptime(f"{date_str}{time_str}", "%Y%m%d%H%M%S")
-                return ParsedFilename(
-                    matched=True,
-                    recorded_at=recorded_at,
-                    date_from_mtime=False,
-                )
-            except ValueError:
-                pass
-
+    parsed = parse_source_filename(filename, regex_pattern, fallback_mtime)
     return ParsedFilename(
-        matched=False,
-        recorded_at=datetime.fromtimestamp(fallback_mtime),
-        date_from_mtime=True,
+        matched=parsed.matched,
+        recorded_at=parsed.recorded_at,
+        date_from_mtime=parsed.date_from_mtime,
     )
 
 

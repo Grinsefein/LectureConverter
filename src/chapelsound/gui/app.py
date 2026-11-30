@@ -68,6 +68,10 @@ from chapelsound.gui.metadata_dialog import (
     MetadataEditorDialog,
     SUPPORTED_TAG_EXTENSIONS,
 )
+from chapelsound.gui.namer_inspection import (
+    NamerInspectionDialog,
+    NamerSettingsDialog,
+)
 from chapelsound.models import (
     AlbumSet,
     AudioMetadata,
@@ -75,6 +79,8 @@ from chapelsound.models import (
     OutputFormat,
     TranscriptionOptions,
 )
+from chapelsound.namer.executor import expire_public_testimonies
+from chapelsound.namer.models import NamerConfig
 from chapelsound.scanner import scan_wav_files_into_index
 from chapelsound.transcriber import run_transcription_job
 
@@ -120,6 +126,10 @@ class LectureConverterApp:
         self._progress_reset_after_id: str | None = None
         self._settings_after_id: str | None = None
         self._reposition_after_id: str | None = None
+        self._namer_drive_after_id: str | None = None
+        self._namer_startup_after_id: str | None = None
+        self._namer_dialog: NamerInspectionDialog | None = None
+        self._namer_source_was_available: bool = self._is_namer_source_available()
         self._src_root_cache_key: tuple[str, str, tuple[str, ...]] | None = None
         self._src_root_cache: Path | None = None
         self._job_started_at: float | None = None
@@ -272,8 +282,25 @@ class LectureConverterApp:
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_after_id = self.root.after(100, self._poll_queues)
+        self._namer_startup_after_id = self.root.after(250, self._run_startup_namer_tasks)
 
     def _build_ui(self) -> None:
+        menubar = tk.Menu(self.root)
+        namer_menu = tk.Menu(menubar, tearoff=False)
+        namer_menu.add_command(
+            label="Open Inspection Pane…", command=self._open_namer_inspection
+        )
+        namer_menu.add_command(
+            label="Auto Namer Settings…", command=self._open_namer_settings
+        )
+        namer_menu.add_separator()
+        namer_menu.add_command(
+            label="Expire Public Testimonies Now",
+            command=lambda: self._expire_namer_testimonies_now(silent=False),
+        )
+        menubar.add_cascade(label="Auto Namer", menu=namer_menu)
+        self.root.configure(menu=menubar)
+
         self.main_frame = ttk.Frame(self.root, padding=12)
         self.main_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -314,6 +341,12 @@ class LectureConverterApp:
             command=self._on_toggle_advanced_mode,
         )
         self.adv_chk.pack(side=tk.RIGHT)
+        self.auto_namer_btn = ttk.Button(
+            top_bar,
+            text="Auto Namer…",
+            command=self._open_namer_inspection,
+        )
+        self.auto_namer_btn.pack(side=tk.RIGHT, padx=(0, 10))
 
         # --- Section 1: Input & Output ---
         self.paths_frame = ttk.LabelFrame(
@@ -1173,6 +1206,95 @@ class LectureConverterApp:
         )
 
     # ------------------------------------------------------------------
+    # Auto Namer Integration
+    # ------------------------------------------------------------------
+
+    def _is_namer_source_available(self) -> bool:
+        try:
+            cfg = NamerConfig.from_settings(self.settings)
+            return cfg.source_dir is not None and cfg.source_dir.is_dir()
+        except OSError:
+            return False
+
+    def _update_namer_settings(self, updated: dict[str, object]) -> None:
+        self.settings.update(updated)
+        self._namer_source_was_available = self._is_namer_source_available()
+        self._persist_settings()
+
+    def _open_namer_inspection(self) -> None:
+        if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
+            self._namer_dialog.lift()
+            self._namer_dialog.focus_set()
+            return
+
+        def _on_dialog_close() -> None:
+            self._namer_dialog = None
+
+        self._namer_dialog = NamerInspectionDialog(
+            self.root,
+            get_settings=lambda: self.settings,
+            on_save_settings=self._update_namer_settings,
+            db=self.db,
+            logger=self.logger,
+            on_close=_on_dialog_close,
+        )
+
+    def _open_namer_settings(self) -> None:
+        def _on_saved(updated: dict[str, object]) -> None:
+            self._update_namer_settings(updated)
+            if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
+                self._namer_dialog.rescan()
+
+        NamerSettingsDialog(self.root, self.settings, _on_saved)
+
+    def _expire_namer_testimonies_now(self, silent: bool = False) -> None:
+        cfg = NamerConfig.from_settings(self.settings)
+        if cfg.testimony_dir is None or cfg.testimony_archive_dir is None:
+            if not silent:
+                messagebox.showinfo(
+                    "Testimony Folders Not Configured",
+                    "Configure both Public Testimony Folder and Testimony Archive Folder "
+                    "in Auto Namer Settings… first.",
+                    parent=self.root,
+                )
+            return
+        res = expire_public_testimonies(
+            cfg.testimony_dir,
+            cfg.testimony_archive_dir,
+            cfg.testimony_public_days,
+            logger=self.logger,
+        )
+        if not silent:
+            messagebox.showinfo(
+                "Public Testimony Expiry",
+                f"Expired deleted: {len(res.deleted_files)}\n"
+                f"Skipped (no archive copy): {len(res.skipped_no_archive)}\n"
+                f"Errors: {len(res.errors)}",
+                parent=self.root,
+            )
+
+    def _run_startup_namer_tasks(self) -> None:
+        self._namer_startup_after_id = None
+        self._expire_namer_testimonies_now(silent=True)
+        self._namer_source_was_available = self._is_namer_source_available()
+        self._namer_drive_after_id = self.root.after(3000, self._poll_namer_drive)
+
+    def _poll_namer_drive(self) -> None:
+        available = self._is_namer_source_available()
+        if (
+            available
+            and not self._namer_source_was_available
+            and bool(self.settings.get("namer_autoopen_on_drive_insert", False))
+        ):
+            self.logger.info(
+                "Auto Namer source directory appeared (%s); opening Inspection Pane.",
+                self.settings.get("namer_source_dir", ""),
+            )
+            self._open_namer_inspection()
+        self._namer_source_was_available = available
+        self._namer_drive_after_id = self.root.after(3000, self._poll_namer_drive)
+
+    # ------------------------------------------------------------------
     # Presets, Formats & Naming
     # ------------------------------------------------------------------
 
@@ -1622,6 +1744,28 @@ class LectureConverterApp:
             "transcription_export_txt": self.transcription_opts.export_txt,
             "transcription_api_base_url": self.transcription_opts.api_base_url,
             "transcription_api_model": self.transcription_opts.api_model,
+            "namer_source_dir": self.settings.get("namer_source_dir", ""),
+            "namer_recordings_dir": self.settings.get("namer_recordings_dir", ""),
+            "namer_testimony_dir": self.settings.get("namer_testimony_dir", ""),
+            "namer_testimony_archive_dir": self.settings.get(
+                "namer_testimony_archive_dir", ""
+            ),
+            "namer_testimony_table": self.settings.get("namer_testimony_table", ""),
+            "namer_series_table": self.settings.get("namer_series_table", ""),
+            "namer_filename_regex": self.settings.get("namer_filename_regex", ""),
+            "namer_testimony_max_seconds": self.settings.get(
+                "namer_testimony_max_seconds", 900
+            ),
+            "namer_testimony_public_days": self.settings.get(
+                "namer_testimony_public_days", 30
+            ),
+            "namer_hour_slots": self.settings.get("namer_hour_slots", []),
+            "namer_hour_tolerance_min": self.settings.get(
+                "namer_hour_tolerance_min", 20
+            ),
+            "namer_autoopen_on_drive_insert": bool(
+                self.settings.get("namer_autoopen_on_drive_insert", False)
+            ),
         }
 
     def _persist_settings(self) -> None:
@@ -2787,6 +2931,11 @@ class LectureConverterApp:
             self.cancel_event.set()
             self.worker_thread.join(timeout=3.5)
 
+        if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
+            self._namer_dialog._handle_close()
+            if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
+                return
+
         if self._poll_after_id is not None:
             with contextlib.suppress(Exception):
                 self.root.after_cancel(self._poll_after_id)
@@ -2795,6 +2944,8 @@ class LectureConverterApp:
             self._reposition_after_id,
             self._progress_reset_after_id,
             self._settings_after_id,
+            self._namer_startup_after_id,
+            self._namer_drive_after_id,
         ):
             if after_id is not None:
                 with contextlib.suppress(Exception):

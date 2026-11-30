@@ -1,0 +1,236 @@
+"""Unit tests for Auto Namer planning, classification, hour/series resolution, and tables."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+import tempfile
+import unittest
+
+from chapelsound.namer.models import NamerConfig, ParsedFilename
+from chapelsound.namer.planner import (
+    ExistingRecordingsIndex,
+    classify_recording,
+    determine_hour,
+    determine_series,
+    determine_series_index,
+    find_duplicate_targets,
+    plan_batch,
+    regenerate_batch_paths,
+)
+from chapelsound.namer.tables import (
+    TestimonyMatcher,
+    get_time_period,
+    load_series_table,
+    load_testimony_table,
+)
+from tests.conftest import make_test_logger
+
+
+class TestNamerPlanner(unittest.TestCase):
+    def test_classify_recording_order(self) -> None:
+        matched_mon = ParsedFilename(True, datetime(2026, 1, 5, 9, 30), False)
+        matched_sun = ParsedFilename(True, datetime(2026, 1, 4, 10, 0), False)
+        unmatched = ParsedFilename(False, datetime(2026, 1, 5, 9, 30), True)
+
+        self.assertEqual(classify_recording(unmatched, 2400.0, False, 900), "D")
+        self.assertEqual(classify_recording(matched_mon, 2400.0, True, 900), "D")
+        # Short duration -> Testimony even on Sunday
+        self.assertEqual(classify_recording(matched_sun, 899.0, False, 900), "T")
+        # >= 900s on Sunday -> Sunday Service
+        self.assertEqual(classify_recording(matched_sun, 900.0, False, 900), "S")
+        # >= 900s on Monday -> Lecture
+        self.assertEqual(classify_recording(matched_mon, 2400.0, False, 900), "L")
+
+    def test_determine_hour_normal_evening_6_7_conflict_and_uncertain(self) -> None:
+        cfg = NamerConfig()
+        slots = cfg.hour_slots
+
+        # Normal morning / afternoon progression
+        used: set[int] = set()
+        h1, u1 = determine_hour(datetime(2026, 1, 2, 9, 32), slots, 20, used)
+        self.assertEqual((h1, u1), (1, False))
+        used.add(h1)
+
+        h2, u2 = determine_hour(datetime(2026, 1, 2, 10, 34), slots, 20, used)
+        self.assertEqual((h2, u2), (2, False))
+        used.add(h2)
+
+        h3, u3 = determine_hour(datetime(2026, 1, 2, 11, 35), slots, 20, used)
+        self.assertEqual((h3, u3), (3, False))
+        used.add(h3)
+
+        h4, u4 = determine_hour(datetime(2026, 1, 2, 15, 0), slots, 20, used)
+        self.assertEqual((h4, u4), (4, False))
+        used.add(h4)
+
+        h5, u5 = determine_hour(datetime(2026, 1, 2, 15, 55), slots, 20, used)
+        self.assertEqual((h5, u5), (5, False))
+        used.add(h5)
+
+        # Evening lectures when afternoon 4 and 5 already occurred -> alt_hour 6 and 7
+        h6, u6 = determine_hour(datetime(2026, 1, 2, 19, 15), slots, 20, used)
+        self.assertEqual((h6, u6), (6, False))
+        used.add(h6)
+
+        h7, u7 = determine_hour(datetime(2026, 1, 2, 20, 10), slots, 20, used)
+        self.assertEqual((h7, u7), (7, False))
+
+        # Evening lectures WITHOUT afternoon 4 and 5 -> hours 4 and 5
+        used_no_aft = {1, 2, 3}
+        he4, ue4 = determine_hour(datetime(2026, 1, 3, 19, 15), slots, 20, used_no_aft)
+        self.assertEqual((he4, ue4), (4, False))
+
+        # Conflicting same slot on same day -> next free monotonic hour
+        hc, uc = determine_hour(datetime(2026, 1, 3, 9, 31), slots, 20, {1})
+        self.assertEqual((hc, uc), (2, False))
+
+        # Out-of-tolerance time -> hour_uncertain=True and max_used + 1
+        hu, uu = determine_hour(datetime(2026, 1, 3, 13, 30), slots, 20, {1, 2})
+        self.assertEqual((hu, uu), (3, True))
+
+    def test_determine_series_and_series_index(self) -> None:
+        idx = ExistingRecordingsIndex(
+            week_series={1: ["Existing Series"], 2: ["Series A", "Series B"]},
+            max_index_by_folder={"w01 Existing Series": 3},
+            max_index_by_series_key={"existingseries": 5},
+        )
+        table = {2: "Table Series Two", 3: "Table Series Three"}
+
+        # Week 1: single existing folder wins
+        self.assertEqual(determine_series(datetime(2026, 1, 2, 9, 30), idx, table), "Existing Series")
+        # Week 2: multiple existing folders -> falls through to table
+        self.assertEqual(determine_series(datetime(2026, 1, 6, 9, 30), idx, table), "Table Series Two")
+        # Week 4: neither -> UnknownSeries
+        self.assertEqual(determine_series(datetime(2026, 1, 20, 9, 30), idx, table), "UnknownSeries")
+
+        batch_counts: dict[str, int] = {}
+        n1, _ = determine_series_index(
+            datetime(2026, 1, 2, 9, 30), "Existing Series", False, idx, batch_counts
+        )
+        n2, _ = determine_series_index(
+            datetime(2026, 1, 2, 10, 35), "Existing Series", False, idx, batch_counts
+        )
+        self.assertEqual((n1, n2), (4, 5))
+
+        # Cross-week series uses max_index_by_series_key across folders
+        nc1, _ = determine_series_index(
+            datetime(2026, 1, 2, 9, 30), "Existing Series", True, idx, batch_counts
+        )
+        self.assertEqual(nc1, 6)
+
+    def test_tables_bom_malformed_and_testimony_matching(self) -> None:
+        logger = make_test_logger("test_namer_tables")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            csv_path = root / "testimonies.csv"
+            csv_path.write_bytes(
+                b"\xef\xbb\xbf"
+                b"2026-11-18,Morning,Joe\n"
+                b"bad-line\n"
+                b"2026-11-20,Morning,Josiah\n"
+                b"2026-11-20,Morning,Jomama\n"
+                b"2026-11-21,Evening,Josephine\n"
+                b"2026-11-22,Afternoon,FallbackPerson\n"
+            )
+            entries = load_testimony_table(csv_path, logger=logger)
+            self.assertEqual(len(entries), 5)
+
+            matcher = TestimonyMatcher(entries)
+            self.assertEqual(get_time_period(datetime(2026, 11, 20, 11, 59)), "Morning")
+            self.assertEqual(get_time_period(datetime(2026, 11, 20, 12, 0)), "Afternoon")
+            self.assertEqual(get_time_period(datetime(2026, 11, 20, 17, 0)), "Afternoon")
+            self.assertEqual(get_time_period(datetime(2026, 11, 20, 17, 1)), "Evening")
+
+            self.assertEqual(matcher.claim_name(datetime(2026, 11, 20, 9, 0)), "Josiah")
+            self.assertEqual(matcher.claim_name(datetime(2026, 11, 20, 10, 0)), "Jomama")
+            # Same date fallback when period doesn't match
+            self.assertEqual(
+                matcher.claim_name(datetime(2026, 11, 22, 9, 0)), "FallbackPerson"
+            )
+            # Exhausted / unknown date
+            self.assertEqual(matcher.claim_name(datetime(2026, 11, 25, 9, 0)), "Unknown")
+
+            txt_path = root / "series.txt"
+            txt_path.write_text(
+                "# Comment line\n\n11 Knowing The Way\nnot-a-week line\n12 Evenings of Time\n",
+                encoding="utf-8",
+            )
+            series_map = load_series_table(txt_path, logger=logger)
+            self.assertEqual(series_map, {11: "Knowing The Way", 12: "Evenings of Time"})
+
+    def test_plan_batch_and_duplicate_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            pub_t = root / "testimonies"
+            arch_t = root / "archive"
+            src.mkdir()
+            (rec / "w01 Boldness").mkdir(parents=True)
+            (rec / "w01 Boldness" / "Jan01_hour1_Boldness_01.wav").write_bytes(b"x")
+            (rec / "w01 Boldness" / "Jan01_hour2_Boldness_02.wav").write_bytes(b"x")
+
+            f1 = src / "REC20260102_093000.wav"
+            f2 = src / "REC20260102_103500.wav"
+            f3 = src / "REC20260102_111500.wav"  # short testimony
+            f4 = src / "REC20260104_100000.wav"  # Sunday
+            f5 = src / "memo.wav"  # non-matching
+            for f in (f1, f2, f3, f4, f5):
+                f.write_bytes(b"wav")
+
+            durations = {
+                f1: 2500.0,
+                f2: 2600.0,
+                f3: 300.0,
+                f4: 2400.0,
+                f5: 2500.0,
+            }
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=rec,
+                testimony_dir=pub_t,
+                testimony_archive_dir=arch_t,
+            )
+            rows, avail_series, idx = plan_batch(
+                cfg,
+                duration_provider=lambda p: durations[p],
+                sep="\\",
+            )
+            self.assertIn("Boldness", avail_series)
+            by_name = {r.old_name: r for r in rows}
+
+            self.assertEqual(by_name[f1.name].rec_type, "L")
+            self.assertEqual(
+                by_name[f1.name].generated_rel_path,
+                "w01 Boldness\\Jan02_hour1_Boldness_03.wav",
+            )
+            self.assertEqual(by_name[f2.name].rec_type, "L")
+            self.assertEqual(
+                by_name[f2.name].generated_rel_path,
+                "w01 Boldness\\Jan02_hour2_Boldness_04.wav",
+            )
+            self.assertEqual(by_name[f3.name].rec_type, "T")
+            self.assertEqual(
+                by_name[f3.name].generated_rel_path, "Jan02_Testimony_Unknown.wav"
+            )
+            self.assertEqual(by_name[f4.name].rec_type, "S")
+            self.assertEqual(
+                by_name[f4.name].generated_rel_path,
+                "!SundayServices\\Jan04_SundayServices.wav",
+            )
+            self.assertEqual(by_name[f5.name].rec_type, "D")
+            self.assertTrue(by_name[f5.name].date_from_mtime)
+
+            # Test duplicate detection when user sets two rows to the same target
+            self.assertEqual(find_duplicate_targets(rows, cfg), set())
+            by_name[f2.name].edited_rel_path = by_name[f1.name].edited_rel_path
+            dups = find_duplicate_targets(rows, cfg)
+            self.assertEqual(len(dups), 2)
+
+            # Regenerating cross-week updates path cleanly
+            by_name[f1.name].cross_week = True
+            regenerate_batch_paths(
+                rows, by_name[f1.name], cfg, idx, recompute_indices_and_hours=True, sep="\\"
+            )
+            self.assertTrue(by_name[f1.name].generated_rel_path.startswith("!Boldness\\"))

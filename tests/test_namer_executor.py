@@ -1,0 +1,217 @@
+"""Unit tests for Auto Namer execution, DB unused persistence, expiry, and settings."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from chapelsound.config import load_settings
+from chapelsound.db import LectureIndexDB
+from chapelsound.namer.executor import execute_plan, expire_public_testimonies
+from chapelsound.namer.models import NamerConfig
+from chapelsound.namer.planner import plan_batch
+from tests.conftest import make_test_logger
+
+
+class TestNamerExecutor(unittest.TestCase):
+    def test_execute_plan_copies_verifies_deletes_and_persists_unused(self) -> None:
+        logger = make_test_logger("test_namer_exec")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            pub_t = root / "pub_testimony"
+            arch_t = root / "arch_testimony"
+            src.mkdir()
+            db = LectureIndexDB(root / "index.sqlite", logger, journal_mode="DELETE")
+
+            f_lec = src / "REC20260102_093000.wav"
+            f_sun = src / "REC20260104_100000.wav"
+            f_t_both = src / "REC20260102_110000.wav"
+            f_t_arch = src / "REC20260103_110000.wav"
+            f_unused = src / "other_unused.wav"
+            f_delete_d = src / "delete_me.wav"
+
+            f_lec.write_bytes(b"lecture-audio-data")
+            f_sun.write_bytes(b"sunday-audio-data")
+            f_t_both.write_bytes(b"testimony-both")
+            f_t_arch.write_bytes(b"testimony-arch-only")
+            f_unused.write_bytes(b"keep-unused")
+            f_delete_d.write_bytes(b"delete-d-row")
+
+            # Pre-existing collision in recordings_dir must never be overwritten
+            existing_target = rec / "w01 UnknownSeries" / "Jan02_hour1_UnknownSeries_01.wav"
+            existing_target.parent.mkdir(parents=True)
+            existing_target.write_bytes(b"existing-do-not-overwrite")
+
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=rec,
+                testimony_dir=pub_t,
+                testimony_archive_dir=arch_t,
+            )
+            durations = {
+                f_lec: 2400.0,
+                f_sun: 2400.0,
+                f_t_both: 300.0,
+                f_t_arch: 300.0,
+                f_unused: 2400.0,
+                f_delete_d: 2400.0,
+            }
+            rows, _, _ = plan_batch(
+                cfg,
+                unused_keys=db.list_namer_unused_keys(),
+                duration_provider=lambda p: durations[p],
+                logger=logger,
+            )
+            by_name = {r.old_name: r for r in rows}
+            # Force f_lec edited path to collide with existing_target
+            by_name[f_lec.name].edited_rel_path = "w01 UnknownSeries/Jan02_hour1_UnknownSeries_01.wav"
+            by_name[f_t_arch.name].archive_immediately = True
+            by_name[f_delete_d.name].delete_unused = True
+
+            result = execute_plan(
+                rows,
+                cfg,
+                delete_copied_sources=True,
+                db=db,
+                logger=logger,
+            )
+
+            self.assertEqual(result.error_count, 0)
+            self.assertEqual(result.copied_count, 4)
+            self.assertEqual(result.unused_count, 1)
+            self.assertEqual(result.deleted_count, 5)  # 4 copied + 1 D(Delete)
+
+            # Original colliding file preserved untouched
+            self.assertEqual(existing_target.read_bytes(), b"existing-do-not-overwrite")
+            collided_copy = rec / "w01 UnknownSeries" / "Jan02_hour1_UnknownSeries_01 (2).wav"
+            self.assertTrue(collided_copy.is_file())
+            self.assertEqual(collided_copy.read_bytes(), b"lecture-audio-data")
+
+            # Sunday service copied
+            self.assertTrue((rec / "!SundayServices" / "Jan04_SundayServices.wav").is_file())
+
+            # Testimony copied to both vs archive-only
+            self.assertTrue((pub_t / "Jan02_Testimony_Unknown.wav").is_file())
+            self.assertTrue((arch_t / "Jan02_Testimony_Unknown.wav").is_file())
+            self.assertFalse((pub_t / "Jan03_Testimony_Unknown.wav").exists())
+            self.assertTrue((arch_t / "Jan03_Testimony_Unknown.wav").is_file())
+
+            # D(Unused) NOT deleted even though delete_copied_sources=True, and remembered in DB
+            self.assertTrue(f_unused.is_file())
+            self.assertFalse(f_delete_d.exists())
+            unused_keys = db.list_namer_unused_keys()
+            self.assertEqual(unused_keys, {by_name[f_unused.name].source_key})
+
+            # Rescan remembers f_unused as D; switching it to L and executing unmarks it
+            rows2, _, _ = plan_batch(
+                cfg,
+                unused_keys=db.list_namer_unused_keys(),
+                duration_provider=lambda p: 2400.0,
+                logger=logger,
+            )
+            self.assertEqual(len(rows2), 1)
+            self.assertEqual(rows2[0].rec_type, "D")
+            self.assertTrue(rows2[0].remembered_unused)
+
+            rows2[0].rec_type = "L"
+            rows2[0].edited_rel_path = "w01 ManualSeries/Jan02_hour1_ManualSeries_01.wav"
+            res2 = execute_plan(rows2, cfg, delete_copied_sources=False, db=db, logger=logger)
+            self.assertEqual(res2.error_count, 0)
+            self.assertEqual(db.list_namer_unused_keys(), set())
+
+    def test_verification_failure_preserves_source(self) -> None:
+        logger = make_test_logger("test_namer_verify_fail")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            src.mkdir()
+            wav = src / "REC20260102_093000.wav"
+            wav.write_bytes(b"important-original-wav")
+            cfg = NamerConfig(source_dir=src, recordings_dir=rec)
+            rows, _, _ = plan_batch(cfg, duration_provider=lambda _p: 2400.0)
+
+            with mock.patch(
+                "chapelsound.namer.executor.compute_sha256_cancellable",
+                side_effect=["aaa", "bbb"],
+            ):
+                res = execute_plan(rows, cfg, delete_copied_sources=True, logger=logger)
+
+            self.assertEqual(res.error_count, 1)
+            self.assertEqual(res.copied_count, 0)
+            self.assertTrue(wav.is_file())
+            self.assertFalse((rec / "w01 UnknownSeries" / "Jan02_hour1_UnknownSeries_01.wav").exists())
+
+    def test_expire_public_testimonies_requires_archive_copy_and_handles_year_boundary(self) -> None:
+        logger = make_test_logger("test_namer_expiry")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pub_dir = root / "pub"
+            arch_dir = root / "arch"
+            pub_dir.mkdir()
+            arch_dir.mkdir()
+
+            # Dec 10 from 2025 (today is 2026-01-15 -> 36 days old > 30), HAS archive copy -> delete
+            old_with_arch = pub_dir / "Dec10_Testimony_Alice.wav"
+            old_with_arch.write_bytes(b"a")
+            (arch_dir / "Dec10_Testimony_Alice.wav").write_bytes(b"a")
+            dec_ts = datetime(2025, 12, 10, 12, 0).timestamp()
+            os.utime(old_with_arch, (dec_ts, dec_ts))
+
+            # Dec 10 without archive copy -> MUST KEEP
+            old_no_arch = pub_dir / "Dec10_Testimony_Bob.wav"
+            old_no_arch.write_bytes(b"b")
+            os.utime(old_no_arch, (dec_ts, dec_ts))
+
+            # Jan 05 2026 (10 days old <= 30) with archive copy -> MUST KEEP
+            recent = pub_dir / "Jan05_Testimony_Carol.wav"
+            recent.write_bytes(b"c")
+            (arch_dir / "Jan05_Testimony_Carol.wav").write_bytes(b"c")
+            jan_ts = datetime(2026, 1, 5, 12, 0).timestamp()
+            os.utime(recent, (jan_ts, jan_ts))
+
+            res = expire_public_testimonies(
+                pub_dir,
+                arch_dir,
+                days=30,
+                today=date(2026, 1, 15),
+                logger=logger,
+            )
+
+            self.assertEqual(res.deleted_files, (old_with_arch,))
+            self.assertEqual(res.skipped_no_archive, (old_no_arch,))
+            self.assertEqual(res.errors, ())
+            self.assertFalse(old_with_arch.exists())
+            self.assertTrue(old_no_arch.is_file())
+            self.assertTrue(recent.is_file())
+
+    def test_load_settings_validates_namer_keys(self) -> None:
+        logger = make_test_logger("test_namer_settings")
+        with tempfile.TemporaryDirectory() as td:
+            settings_path = Path(td) / "settings.json"
+            settings_path.write_text(
+                """{
+                    "namer_source_dir": "/tmp/sd",
+                    "namer_filename_regex": "[invalid(",
+                    "namer_testimony_max_seconds": -5,
+                    "namer_testimony_public_days": 45,
+                    "namer_hour_tolerance_min": "not-an-int",
+                    "namer_hour_slots": [{"hour": 0, "start": "bad", "end": "10:00"}],
+                    "namer_autoopen_on_drive_insert": true
+                }""",
+                encoding="utf-8",
+            )
+            loaded = load_settings(settings_path, logger)
+            self.assertEqual(loaded["namer_source_dir"], "/tmp/sd")
+            self.assertIn("(?P<date>", str(loaded["namer_filename_regex"]))
+            self.assertEqual(loaded["namer_testimony_max_seconds"], 1)
+            self.assertEqual(loaded["namer_testimony_public_days"], 45)
+            self.assertEqual(loaded["namer_hour_tolerance_min"], 20)
+            self.assertEqual(len(loaded["namer_hour_slots"]), 7)  # type: ignore[arg-type]
+            self.assertTrue(loaded["namer_autoopen_on_drive_insert"])

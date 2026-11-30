@@ -9,6 +9,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import sys
 
@@ -118,6 +119,88 @@ TRANSCRIPTION_BACKENDS: tuple[str, ...] = (
 )
 
 TRANSCRIPTION_MODELS: tuple[str, ...] = ("tiny", "base", "small")
+
+# ---------------------------------------------------------------------------
+# Auto Namer defaults
+# ---------------------------------------------------------------------------
+
+DEFAULT_NAMER_FILENAME_REGEX = r"^REC(?P<date>\d{8})[_-]?(?P<time>\d{6})\.wav$"
+DEFAULT_NAMER_TESTIMONY_MAX_SECONDS = 900
+DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS = 30
+DEFAULT_NAMER_HOUR_TOLERANCE_MIN = 20
+DEFAULT_NAMER_HOUR_SLOTS: tuple[dict[str, object], ...] = (
+    {"hour": 1, "alt_hour": None, "start": "09:30", "end": "10:20"},
+    {"hour": 2, "alt_hour": None, "start": "10:35", "end": "11:25"},
+    {"hour": 3, "alt_hour": None, "start": "11:30", "end": "12:20"},
+    {"hour": 4, "alt_hour": 4, "start": "15:00", "end": "15:50"},
+    {"hour": 5, "alt_hour": 5, "start": "15:55", "end": "16:45"},
+    {"hour": 4, "alt_hour": 6, "start": "19:15", "end": "20:05"},
+    {"hour": 5, "alt_hour": 7, "start": "20:10", "end": "21:00"},
+)
+
+
+def _is_valid_hhmm(value: object) -> bool:
+    parts = str(value).strip().split(":")
+    if len(parts) != 2:
+        return False
+    try:
+        h, m = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    return 0 <= h <= 23 and 0 <= m <= 59
+
+
+def _validate_namer_hour_slots(raw: object) -> list[dict[str, object]]:
+    if not isinstance(raw, list):
+        return [dict(item) for item in DEFAULT_NAMER_HOUR_SLOTS]
+    validated: list[dict[str, object]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            hour = int(item.get("hour"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if hour < 1:
+            continue
+        alt_raw = item.get("alt_hour")
+        if alt_raw in (None, "", "-"):
+            alt_hour: int | None = None
+        else:
+            try:
+                alt_hour = int(alt_raw)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                continue
+            if alt_hour < 1:
+                continue
+        start_str = str(item.get("start", "")).strip()
+        end_str = str(item.get("end", "")).strip()
+        if not (_is_valid_hhmm(start_str) and _is_valid_hhmm(end_str)):
+            continue
+        validated.append(
+            {
+                "hour": hour,
+                "alt_hour": alt_hour,
+                "start": start_str,
+                "end": end_str,
+            }
+        )
+    if not validated:
+        return [dict(item) for item in DEFAULT_NAMER_HOUR_SLOTS]
+    return validated
+
+
+def _validate_namer_regex(raw: object) -> str:
+    pattern = str(raw or "").strip()
+    if not pattern:
+        return DEFAULT_NAMER_FILENAME_REGEX
+    try:
+        compiled = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return DEFAULT_NAMER_FILENAME_REGEX
+    if "date" not in compiled.groupindex or "time" not in compiled.groupindex:
+        return DEFAULT_NAMER_FILENAME_REGEX
+    return pattern
 
 # ---------------------------------------------------------------------------
 # Single source of truth for file states
@@ -597,6 +680,19 @@ def default_settings() -> dict[str, object]:
         "transcription_export_txt": False,
         "transcription_api_base_url": "https://api.openai.com/v1",
         "transcription_api_model": "whisper-1",
+        # Auto Namer defaults
+        "namer_source_dir": "",
+        "namer_recordings_dir": "",
+        "namer_testimony_dir": "",
+        "namer_testimony_archive_dir": "",
+        "namer_testimony_table": "",
+        "namer_series_table": "",
+        "namer_filename_regex": DEFAULT_NAMER_FILENAME_REGEX,
+        "namer_testimony_max_seconds": DEFAULT_NAMER_TESTIMONY_MAX_SECONDS,
+        "namer_testimony_public_days": DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
+        "namer_hour_slots": [dict(item) for item in DEFAULT_NAMER_HOUR_SLOTS],
+        "namer_hour_tolerance_min": DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
+        "namer_autoopen_on_drive_insert": False,
     }
 
 
@@ -746,6 +842,41 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
             ),
             "transcription_api_model": str(
                 data.get("transcription_api_model", "whisper-1")
+            ),
+            "namer_source_dir": str(data.get("namer_source_dir", "")),
+            "namer_recordings_dir": str(data.get("namer_recordings_dir", "")),
+            "namer_testimony_dir": str(data.get("namer_testimony_dir", "")),
+            "namer_testimony_archive_dir": str(
+                data.get("namer_testimony_archive_dir", "")
+            ),
+            "namer_testimony_table": str(data.get("namer_testimony_table", "")),
+            "namer_series_table": str(data.get("namer_series_table", "")),
+            "namer_filename_regex": _validate_namer_regex(
+                data.get("namer_filename_regex")
+            ),
+            "namer_testimony_max_seconds": _safe_int(
+                "namer_testimony_max_seconds",
+                DEFAULT_NAMER_TESTIMONY_MAX_SECONDS,
+                1,
+                86400,
+            ),
+            "namer_testimony_public_days": _safe_int(
+                "namer_testimony_public_days",
+                DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
+                0,
+                36500,
+            ),
+            "namer_hour_slots": _validate_namer_hour_slots(
+                data.get("namer_hour_slots")
+            ),
+            "namer_hour_tolerance_min": _safe_int(
+                "namer_hour_tolerance_min",
+                DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
+                0,
+                720,
+            ),
+            "namer_autoopen_on_drive_insert": bool(
+                data.get("namer_autoopen_on_drive_insert", False)
             ),
         }
     except Exception as exc:

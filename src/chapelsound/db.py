@@ -127,6 +127,7 @@ class LectureIndexDB:
                     self._create_lectures_table(conn)
 
                 self._create_album_sets_table(conn)
+                self._create_namer_unused_table(conn)
 
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_lectures_rel_key ON lectures(rel_key)"
@@ -193,6 +194,17 @@ class LectureIndexDB:
                 podcast_mode INTEGER NOT NULL DEFAULT 0,
                 custom_tags_json TEXT NOT NULL DEFAULT '{}',
                 updated_at TEXT NOT NULL DEFAULT ''
+            )
+            """
+        )
+
+    @staticmethod
+    def _create_namer_unused_table(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS namer_unused (
+                source_key TEXT PRIMARY KEY,
+                marked_at TEXT NOT NULL DEFAULT ''
             )
             """
         )
@@ -503,5 +515,40 @@ class LectureIndexDB:
             with conn:
                 cur = conn.execute(
                     "DELETE FROM album_sets WHERE set_id = ?", (set_id,)
+                )
+                return cur.rowcount
+
+    # -----------------------------------------------------------------------
+    # Auto Namer Unused Files Persistence
+    # -----------------------------------------------------------------------
+
+    def list_namer_unused_keys(self) -> set[str]:
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            rows = conn.execute("SELECT source_key FROM namer_unused").fetchall()
+            return {str(row["source_key"]) for row in rows}
+
+    def mark_namer_unused(self, source_key: str) -> None:
+        if not source_key:
+            return
+        now = self.now_iso()
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO namer_unused (source_key, marked_at)
+                    VALUES (?, ?)
+                    ON CONFLICT(source_key) DO UPDATE SET
+                        marked_at = excluded.marked_at
+                    """,
+                    (source_key, now),
+                )
+
+    def unmark_namer_unused(self, source_key: str) -> int:
+        if not source_key:
+            return 0
+        with self._lock, contextlib.closing(self._connect()) as conn:
+            with conn:
+                cur = conn.execute(
+                    "DELETE FROM namer_unused WHERE source_key = ?", (source_key,)
                 )
                 return cur.rowcount

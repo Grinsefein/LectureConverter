@@ -102,6 +102,7 @@ class MetadataEditorDialog(tk.Toplevel):
         # Track vars
         self.title_var = tk.StringVar()
         self.speaker_var = tk.StringVar()
+        self.co_speaker_var = tk.StringVar()
         self.album_var = tk.StringVar()
         self.term_var = tk.StringVar()
         self.mirror_term_var = tk.BooleanVar(value=True)
@@ -132,6 +133,7 @@ class MetadataEditorDialog(tk.Toplevel):
         for field_name in (
             "title",
             "speaker",
+            "co_speaker",
             "album",
             "term",
             "mirror_term_to_group",
@@ -341,6 +343,12 @@ class MetadataEditorDialog(tk.Toplevel):
         _row_entry(8, "genre", "Genre (TCON):", self.genre_var, GENRE_SUGGESTIONS)
         _row_entry(9, "track_number", "Track # (TRCK, e.g. 1/12):", self.track_num_var)
         _row_entry(10, "disc_number", "Disc / Part # (TPOS):", self.disc_num_var)
+        _row_entry(
+            11,
+            "co_speaker",
+            "Co-Speaker (TXXX:CO_SPEAKER):",
+            self.co_speaker_var,
+        )
 
     def _build_publishing_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=10)
@@ -728,6 +736,7 @@ class MetadataEditorDialog(tk.Toplevel):
     def _load_meta_into_form(self, meta: AudioMetadata) -> None:
         self.title_var.set(meta.title)
         self.speaker_var.set(meta.speaker)
+        self.co_speaker_var.set(meta.co_speaker)
         self.album_var.set(meta.album)
         self.term_var.set(meta.term)
         self.mirror_term_var.set(meta.mirror_term_to_group)
@@ -770,6 +779,7 @@ class MetadataEditorDialog(tk.Toplevel):
         return AudioMetadata(
             title=self.title_var.get().strip(),
             speaker=self.speaker_var.get().strip(),
+            co_speaker=self.co_speaker_var.get().strip(),
             album=self.album_var.get().strip(),
             series=self.series_var.get().strip(),
             album_artist=self.album_artist_var.get().strip(),

@@ -55,6 +55,11 @@ _INTERNAL_TXXX_KEYS = frozenset(
         "TERM",
         "LECTURE_HOUR",
         "SOURCE_SHA256",
+        "CO_SPEAKER",
+        "RECORDING_YEAR",
+        "SOURCE_FORMAT",
+        "SOURCE_FILESIZE",
+        "LENGTH",
     }
 )
 
@@ -317,6 +322,11 @@ def _read_id3_metadata(path: Path) -> AudioMetadata:
 
     meta.lecture_hour = txxx_map.get("LECTURE_HOUR") or _first_frame_text(tags, "TIT3")
     meta.source_sha256 = txxx_map.get("SOURCE_SHA256", "")
+    meta.co_speaker = txxx_map.get("CO_SPEAKER", "")
+    meta.recording_year = txxx_map.get("RECORDING_YEAR", "")
+    meta.source_format = txxx_map.get("SOURCE_FORMAT", "")
+    meta.source_filesize = txxx_map.get("SOURCE_FILESIZE", "")
+    meta.duration = txxx_map.get("LENGTH", "")
 
     rec_dt = txxx_map.get("RECORDING_DATETIME", "")
     if rec_dt:
@@ -484,6 +494,17 @@ def _write_id3_metadata(
     if _wanted("source_sha256") and meta.source_sha256.strip():
         _set_or_del_txxx(tags, "SOURCE_SHA256", meta.source_sha256)
 
+    if _wanted("co_speaker"):
+        _set_or_del_txxx(tags, "CO_SPEAKER", meta.co_speaker)
+    if _wanted("recording_year"):
+        _set_or_del_txxx(tags, "RECORDING_YEAR", meta.recording_year)
+    if _wanted("source_format"):
+        _set_or_del_txxx(tags, "SOURCE_FORMAT", meta.source_format)
+    if _wanted("source_filesize"):
+        _set_or_del_txxx(tags, "SOURCE_FILESIZE", meta.source_filesize)
+    if _wanted("duration"):
+        _set_or_del_txxx(tags, "LENGTH", meta.duration)
+
     if _wanted("cover_art_path"):
         if meta.cover_art_path == "__CLEAR__":
             tags.delall("APIC")
@@ -645,6 +666,11 @@ def _read_vorbis_metadata(path: Path) -> AudioMetadata:
     meta.language = _get("LANGUAGE")
     meta.comment = _get("COMMENT")
     meta.source_sha256 = _get("SOURCE_SHA256")
+    meta.co_speaker = _get("CO_SPEAKER")
+    meta.recording_year = _get("RECORDING_YEAR")
+    meta.source_format = _get("SOURCE_FORMAT")
+    meta.source_filesize = _get("SOURCE_FILESIZE")
+    meta.duration = _get("LENGTH")
     meta.transcript = _get("LYRICS")
 
     known = {
@@ -664,6 +690,11 @@ def _read_vorbis_metadata(path: Path) -> AudioMetadata:
         "LANGUAGE",
         "COMMENT",
         "SOURCE_SHA256",
+        "CO_SPEAKER",
+        "RECORDING_YEAR",
+        "SOURCE_FORMAT",
+        "SOURCE_FILESIZE",
+        "LENGTH",
         "LYRICS",
     }
     for k, v in tags.items():
@@ -712,6 +743,11 @@ def _write_vorbis_metadata(
         ("language", "LANGUAGE", meta.language),
         ("comment", "COMMENT", meta.comment),
         ("transcript", "LYRICS", meta.transcript),
+        ("co_speaker", "CO_SPEAKER", meta.co_speaker),
+        ("recording_year", "RECORDING_YEAR", meta.recording_year),
+        ("source_format", "SOURCE_FORMAT", meta.source_format),
+        ("source_filesize", "SOURCE_FILESIZE", meta.source_filesize),
+        ("duration", "LENGTH", meta.duration),
     )
     for field_name, vorbis_key, value in mapping:
         if _wanted(field_name):
@@ -771,6 +807,11 @@ def _read_mp4_metadata(path: Path) -> AudioMetadata:
     meta.copyright_text = _get("cprt")
     meta.transcript = _get("\xa9lyr")
     meta.source_sha256 = _get_ff("SOURCE_SHA256")
+    meta.co_speaker = _get_ff("CO_SPEAKER")
+    meta.recording_year = _get_ff("RECORDING_YEAR")
+    meta.source_format = _get_ff("SOURCE_FORMAT")
+    meta.source_filesize = _get_ff("SOURCE_FILESIZE")
+    meta.duration = _get_ff("LENGTH")
     trkn = tags.get("trkn")
     if trkn and isinstance(trkn[0], tuple):
         num, tot = trkn[0]
@@ -852,6 +893,16 @@ def _write_mp4_metadata(
         _set_ff("LECTURE_HOUR", meta.lecture_hour)
     if _wanted("source_sha256") and meta.source_sha256.strip():
         _set_ff("SOURCE_SHA256", meta.source_sha256)
+    if _wanted("co_speaker"):
+        _set_ff("CO_SPEAKER", meta.co_speaker)
+    if _wanted("recording_year"):
+        _set_ff("RECORDING_YEAR", meta.recording_year)
+    if _wanted("source_format"):
+        _set_ff("SOURCE_FORMAT", meta.source_format)
+    if _wanted("source_filesize"):
+        _set_ff("SOURCE_FILESIZE", meta.source_filesize)
+    if _wanted("duration"):
+        _set_ff("LENGTH", meta.duration)
     if _wanted("track_number"):
         pair = _parse_tuple_pair(meta.track_number)
         if pair:

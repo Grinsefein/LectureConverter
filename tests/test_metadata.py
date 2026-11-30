@@ -45,6 +45,7 @@ class TestMetadata(unittest.TestCase):
             meta = AudioMetadata(
                 title="Justification by Faith",
                 speaker="Pastor John",
+                co_speaker="Sister Mary",
                 album="Romans Study",
                 album_artist="Chapel Sound",
                 datetime_str="2026-10-14 10:30:00",
@@ -63,6 +64,10 @@ class TestMetadata(unittest.TestCase):
                 podcast_category="Religion & Spirituality",
                 podcast_desc="Romans verse-by-verse",
                 source_sha256="a" * 64,
+                recording_year="2026",
+                source_format="WAV",
+                source_filesize="1048576",
+                duration="1200",
                 transcript="Paul, a servant of Christ Jesus.",
                 synced_lyrics=[("Paul, a servant of Christ Jesus.", 1000)],
                 chapters=[
@@ -103,6 +108,7 @@ class TestMetadata(unittest.TestCase):
             loaded = read_audio_metadata(mp3)
             self.assertEqual(loaded.title, "Justification by Faith")
             self.assertEqual(loaded.speaker, "Pastor John")
+            self.assertEqual(loaded.co_speaker, "Sister Mary")
             self.assertEqual(loaded.album, "Romans Study")
             self.assertEqual(loaded.album_artist, "Chapel Sound")
             self.assertEqual(loaded.datetime_str, "2026-10-14 10:30:00")
@@ -119,6 +125,10 @@ class TestMetadata(unittest.TestCase):
             self.assertTrue(loaded.podcast_mode)
             self.assertEqual(loaded.podcast_category, "Religion & Spirituality")
             self.assertEqual(loaded.source_sha256, "a" * 64)
+            self.assertEqual(loaded.recording_year, "2026")
+            self.assertEqual(loaded.source_format, "WAV")
+            self.assertEqual(loaded.source_filesize, "1048576")
+            self.assertEqual(loaded.duration, "1200")
             self.assertEqual(loaded.transcript, "Paul, a servant of Christ Jesus.")
             self.assertEqual(loaded.synced_lyrics, [("Paul, a servant of Christ Jesus.", 1000)])
             self.assertEqual(len(loaded.chapters), 2)

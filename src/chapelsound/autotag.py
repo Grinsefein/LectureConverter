@@ -30,14 +30,23 @@ def metadata_from_source_path(
 ) -> AudioMetadata:
     """Build a minimal metadata set from a recording filename."""
     try:
-        mtime = path.stat().st_mtime if fallback_mtime is None else fallback_mtime
+        st = path.stat()
+        mtime = st.st_mtime if fallback_mtime is None else fallback_mtime
+        size = st.st_size
     except OSError:
         mtime = 0.0
+        size = 0
     parsed = parse_source_filename(path.name, pattern, mtime)
     meta = AudioMetadata()
     meta.title = path.stem
+    meta.source_format = path.suffix.lstrip(".").upper()
+    if size:
+        meta.source_filesize = str(size)
     if parsed.matched:
         meta.datetime_str = _format_datetime(parsed.recorded_at)
+        meta.recording_year = parsed.recorded_at.strftime("%Y")
+    elif mtime:
+        meta.recording_year = datetime.fromtimestamp(mtime).strftime("%Y")
     return meta
 
 
@@ -54,6 +63,12 @@ def metadata_from_planned_file(
     )
     auto = AudioMetadata()
     auto.datetime_str = _format_datetime(row.recorded_at)
+    auto.recording_year = row.recorded_at.strftime("%Y")
+    auto.source_format = row.source_path.suffix.lstrip(".").upper()
+    if row.size:
+        auto.source_filesize = str(row.size)
+    if row.duration_seconds:
+        auto.duration = str(int(round(row.duration_seconds)))
 
     if row.rec_type == "T":
         name = row.testimony_name.strip() or row.description.strip()
@@ -90,6 +105,7 @@ def merge_metadata(base: AudioMetadata, auto: AudioMetadata) -> AudioMetadata:
     for field_name in (
         "title",
         "speaker",
+        "co_speaker",
         "album",
         "series",
         "album_artist",
@@ -103,6 +119,10 @@ def merge_metadata(base: AudioMetadata, auto: AudioMetadata) -> AudioMetadata:
         "copyright_text",
         "language",
         "comment",
+        "recording_year",
+        "source_format",
+        "source_filesize",
+        "duration",
     ):
         if not str(getattr(merged, field_name)).strip():
             value = str(getattr(auto, field_name)).strip()

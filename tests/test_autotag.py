@@ -22,6 +22,8 @@ class TestAutoTag(unittest.TestCase):
         meta = metadata_from_source_path(path)
         self.assertEqual(meta.title, "REC20260102_093000")
         self.assertEqual(meta.datetime_str, "2026-01-02 09:30:00")
+        self.assertEqual(meta.recording_year, "2026")
+        self.assertEqual(meta.source_format, "WAV")
 
     def test_metadata_from_planned_file_lecture(self) -> None:
         row = PlannedFile(
@@ -54,6 +56,10 @@ class TestAutoTag(unittest.TestCase):
         self.assertEqual(meta.lecture_hour, "Hour 1")
         self.assertEqual(meta.track_number, "03")
         self.assertEqual(meta.genre, "Lecture")
+        self.assertEqual(meta.recording_year, "2026")
+        self.assertEqual(meta.source_format, "WAV")
+        self.assertEqual(meta.source_filesize, "100")
+        self.assertEqual(meta.duration, "1200")
 
     def test_merge_metadata_prefers_base(self) -> None:
         base = AudioMetadata(title="Custom Title", speaker="John")

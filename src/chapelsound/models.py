@@ -46,6 +46,7 @@ class AudioMetadata:
 
     title: str = ""
     speaker: str = ""
+    co_speaker: str = ""
     album: str = ""  # Lecture Series / Album (TALB)
     series: str = ""  # Content Group / Series Parent (TIT1)
     album_artist: str = ""  # TPE2
@@ -66,6 +67,10 @@ class AudioMetadata:
     podcast_category: str = ""
     podcast_desc: str = ""
     source_sha256: str = ""  # TXXX:SOURCE_SHA256
+    recording_year: str = ""
+    source_format: str = ""
+    source_filesize: str = ""
+    duration: str = ""
     transcript: str = ""  # USLT
     synced_lyrics: list[tuple[str, int]] = field(default_factory=list)  # SYLT
     chapters: list[ChapterMark] = field(default_factory=list)  # CHAP/CTOC
@@ -75,6 +80,7 @@ class AudioMetadata:
         return {
             "title": self.title,
             "speaker": self.speaker,
+            "co_speaker": self.co_speaker,
             "album": self.album,
             "series": self.series,
             "album_artist": self.album_artist,
@@ -94,6 +100,10 @@ class AudioMetadata:
             "podcast_category": self.podcast_category,
             "podcast_desc": self.podcast_desc,
             "source_sha256": self.source_sha256,
+            "recording_year": self.recording_year,
+            "source_format": self.source_format,
+            "source_filesize": self.source_filesize,
+            "duration": self.duration,
             "transcript": self.transcript,
             "chapters": [
                 {"start_ms": c.start_ms, "end_ms": c.end_ms, "title": c.title}

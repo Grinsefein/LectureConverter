@@ -14,6 +14,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from chapelsound.background_index import detect_source_index_changes
 from chapelsound.config import (
     ALTERED_TAG_STATES,
     APP_DIR,
@@ -128,6 +129,12 @@ class LectureConverterApp:
         self.cancel_event = threading.Event()
         self.worker_thread: threading.Thread | None = None
         self.is_busy = False
+        self._background_queue: queue.Queue[tuple] = queue.Queue()
+        self._background_thread: threading.Thread | None = None
+        self._background_cancel_event = threading.Event()
+        self._background_after_id: str | None = None
+        self._background_next_scan_at = 0.0
+        self._background_force_check = False
         self._updating_preset_fields = False
         self._search_after_id: str | None = None
         self._poll_after_id: str | None = None
@@ -152,6 +159,12 @@ class LectureConverterApp:
 
         # State Vars
         self.advanced_mode_var = tk.BooleanVar(value=bool(self.settings["advanced_mode"]))
+        self.background_index_var = tk.BooleanVar(
+            value=bool(self.settings.get("background_index_enabled", True))
+        )
+        self.background_index_interval_var = tk.StringVar(
+            value=str(self.settings.get("background_index_interval_seconds", 30))
+        )
         self.target_mode_var = tk.StringVar(value=str(self.settings["target_mode"]))
         self.source_path_var = tk.StringVar(value=str(self.settings["source_path"]))
         self.output_dir_var = tk.StringVar(value=str(self.settings["output_dir"]))
@@ -304,6 +317,7 @@ class LectureConverterApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_after_id = self.root.after(100, self._poll_queues)
         self._namer_startup_after_id = self.root.after(250, self._run_startup_namer_tasks)
+        self._schedule_background_tick(1500)
 
     def _build_ui(self) -> None:
         menubar = tk.Menu(self.root)
@@ -320,6 +334,18 @@ class LectureConverterApp:
             command=lambda: self._expire_namer_testimonies_now(silent=False),
         )
         menubar.add_cascade(label="Auto Namer", menu=namer_menu)
+
+        tools_menu = tk.Menu(menubar, tearoff=False)
+        tools_menu.add_checkbutton(
+            label="Monitor source folder in background",
+            variable=self.background_index_var,
+            command=self._on_background_index_toggle,
+        )
+        tools_menu.add_command(
+            label="Check source folder now",
+            command=self._check_source_now,
+        )
+        menubar.add_cascade(label="Tools", menu=tools_menu)
 
         help_menu = tk.Menu(menubar, tearoff=False)
         help_menu.add_command(
@@ -638,6 +664,32 @@ class LectureConverterApp:
         )
         self.archive_filters_chk.pack(side=tk.LEFT)
 
+        monitor_row = ttk.Frame(self.adv_enc_frame)
+        monitor_row.pack(fill=tk.X, pady=(6, 0))
+        self.background_index_chk = ttk.Checkbutton(
+            monitor_row,
+            text="Monitor source folder in background",
+            variable=self.background_index_var,
+            command=self._on_background_index_toggle,
+        )
+        self.background_index_chk.pack(side=tk.LEFT, padx=(0, 12))
+        ttk.Label(monitor_row, text="Check every (s):").pack(side=tk.LEFT)
+        self.background_index_interval_spin = ttk.Spinbox(
+            monitor_row,
+            from_=5,
+            to=3600,
+            width=6,
+            textvariable=self.background_index_interval_var,
+            command=self._on_background_interval_change,
+        )
+        self.background_index_interval_spin.pack(side=tk.LEFT, padx=(4, 12))
+        self.background_index_interval_spin.bind(
+            "<KeyRelease>", lambda _e: self._on_background_interval_change()
+        )
+        self.background_index_interval_spin.bind(
+            "<FocusOut>", lambda _e: self._on_background_interval_change()
+        )
+
         # Tooltips are attached here, once every referenced widget exists.
         add_tooltip(self.start_btn, "Start converting selected files (Ctrl+Enter)")
         add_tooltip(self.cancel_btn, "Cancel the currently running conversion job")
@@ -665,6 +717,15 @@ class LectureConverterApp:
         add_tooltip(
             self.archive_filters_chk,
             "Apply speech/audio filters to the FLAC master as well (default off)",
+        )
+        add_tooltip(
+            self.background_index_chk,
+            "Continuously detect new or changed source files and update the index "
+            "while the app is running",
+        )
+        add_tooltip(
+            self.background_index_interval_spin,
+            "How often the background monitor checks the source folder (seconds)",
         )
 
         enc_row2 = ttk.Frame(self.adv_enc_frame)
@@ -1777,15 +1838,192 @@ class LectureConverterApp:
         self._persist_settings()
 
     # ------------------------------------------------------------------
+    # Background Index Monitor
+    # ------------------------------------------------------------------
+
+    def _background_interval_seconds(self) -> int:
+        try:
+            interval = int(self.background_index_interval_var.get())
+        except (tk.TclError, ValueError):
+            interval = 30
+        return max(5, min(3600, interval))
+
+    def _schedule_background_tick(self, delay_ms: int | None = None) -> None:
+        if self._background_after_id is not None:
+            with contextlib.suppress(Exception):
+                self.root.after_cancel(self._background_after_id)
+        if delay_ms is None:
+            busy = (
+                self._background_thread is not None
+                and self._background_thread.is_alive()
+            )
+            delay_ms = 500 if busy else self._background_interval_seconds() * 1000
+        self._background_after_id = self.root.after(delay_ms, self._background_tick)
+
+    def _kick_background_monitor(self, force: bool = False) -> None:
+        if force or self.background_index_var.get():
+            self._schedule_background_tick(100)
+
+    def _on_background_index_toggle(self) -> None:
+        self._schedule_persist_settings()
+        if self.background_index_var.get():
+            self._kick_background_monitor()
+        else:
+            self._background_cancel_event.set()
+
+    def _on_background_interval_change(self) -> None:
+        self._schedule_persist_settings()
+        self._kick_background_monitor()
+
+    def _check_source_now(self) -> None:
+        self._background_force_check = True
+        self._background_next_scan_at = 0.0
+        self._kick_background_monitor(force=True)
+
+    def _background_tick(self) -> None:
+        self._background_after_id = None
+        self._drain_background_results()
+        force = self._background_force_check
+        try:
+            if not self.background_index_var.get() and not force:
+                return
+            if time.monotonic() < self._background_next_scan_at:
+                return
+            if self.is_busy or (
+                self.worker_thread is not None and self.worker_thread.is_alive()
+            ):
+                return
+            if (
+                self._background_thread is not None
+                and self._background_thread.is_alive()
+            ):
+                return
+
+            raw_source = self.source_path_var.get().strip()
+            source_path = normalize_path(raw_source) if raw_source else None
+            if source_path is None or not (
+                source_path.is_dir() or source_path.is_file()
+            ):
+                return
+
+            raw_output = self.output_dir_var.get().strip()
+            output_path = normalize_path(raw_output) if raw_output else None
+            options = self._build_options(source_path, output_path)
+
+            self._background_cancel_event.clear()
+            self._background_force_check = False
+            self._background_next_scan_at = (
+                time.monotonic() + self._background_interval_seconds()
+            )
+            self._background_thread = threading.Thread(
+                target=self._run_background_cycle,
+                args=(options, source_path),
+                daemon=True,
+            )
+            self._background_thread.start()
+        except Exception:
+            self.logger.exception("Background index monitor tick failed")
+        finally:
+            self._schedule_background_tick()
+
+    def _run_background_cycle(
+        self, options: ConversionOptions, source_path: Path
+    ) -> None:
+        try:
+            changes = detect_source_index_changes(
+                source_path,
+                self.db,
+                self.logger,
+                self._background_cancel_event,
+            )
+            if self._background_cancel_event.is_set():
+                self._background_queue.put(("background_cycle_cancelled",))
+                return
+            if not changes:
+                self._background_queue.put(("background_cycle_clean",))
+                return
+
+            self._background_queue.put(("background_changes", len(changes)))
+            summary = scan_wav_files_into_index(
+                options,
+                self.db,
+                self.logger,
+                None,
+                self._background_cancel_event,
+                False,
+                None,
+            )
+            self._background_queue.put(
+                ("background_scan_done", summary, self._background_cancel_event.is_set())
+            )
+        except Exception:
+            self.logger.exception("Background index cycle failed")
+            self._background_queue.put(("background_cycle_error",))
+
+    def _drain_background_results(self) -> None:
+        while True:
+            try:
+                msg = self._background_queue.get_nowait()
+            except queue.Empty:
+                return
+            kind = msg[0]
+            if kind == "background_changes":
+                self.logger.info(
+                    "Background index: %d source change(s) detected; scanning.",
+                    int(msg[1]),
+                )
+                continue
+            if kind in (
+                "background_cycle_clean",
+                "background_cycle_cancelled",
+                "background_cycle_error",
+                "background_scan_done",
+            ):
+                self._background_thread = None
+                self._background_next_scan_at = (
+                    time.monotonic() + self._background_interval_seconds()
+                )
+            if kind == "background_cycle_clean":
+                continue
+            if kind == "background_cycle_cancelled":
+                self.logger.info("Background index check cancelled.")
+                continue
+            if kind == "background_cycle_error":
+                continue
+            if kind != "background_scan_done":
+                continue
+            summary = msg[1]
+            cancelled = bool(msg[2])
+            if cancelled:
+                self.logger.info("Background index scan cancelled.")
+                continue
+            self.logger.info(
+                "Background index updated: %d indexed, %d altered, %d renamed, "
+                "%d missing.",
+                summary.get("indexed", 0),
+                summary.get("altered", 0),
+                summary.get("renamed", 0),
+                summary.get("missing", 0),
+            )
+            self.refresh_index_table()
+
+    def _cancel_background_scan(self) -> None:
+        self._background_cancel_event.set()
+
+    # ------------------------------------------------------------------
     # Busy / Progress / Persistence
     # ------------------------------------------------------------------
 
     def _set_busy(self, busy: bool, status_text: str | None = None) -> None:
+        if busy:
+            self._cancel_background_scan()
         if busy and self._progress_reset_after_id is not None:
             with contextlib.suppress(Exception):
                 self.root.after_cancel(self._progress_reset_after_id)
             self._progress_reset_after_id = None
         self.is_busy = busy
+        if not busy:
+            self._kick_background_monitor()
         normal_or_disabled = tk.DISABLED if busy else tk.NORMAL
         readonly_or_disabled = tk.DISABLED if busy else "readonly"
 
@@ -1961,6 +2199,8 @@ class LectureConverterApp:
         return {
             "advanced_mode": bool(self.advanced_mode_var.get()),
             "target_mode": self.target_mode_var.get(),
+            "background_index_enabled": bool(self.background_index_var.get()),
+            "background_index_interval_seconds": self._background_interval_seconds(),
             "source_path": self.source_path_var.get().strip(),
             "output_dir": self.output_dir_var.get().strip(),
             "preset_id": preset_id,
@@ -3238,6 +3478,13 @@ class LectureConverterApp:
             if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
                 return
 
+        self._background_cancel_event.set()
+        if (
+            self._background_thread is not None
+            and self._background_thread.is_alive()
+        ):
+            self._background_thread.join(timeout=3.5)
+
         if self._poll_after_id is not None:
             with contextlib.suppress(Exception):
                 self.root.after_cancel(self._poll_after_id)
@@ -3248,6 +3495,7 @@ class LectureConverterApp:
             self._settings_after_id,
             self._namer_startup_after_id,
             self._namer_drive_after_id,
+            self._background_after_id,
         ):
             if after_id is not None:
                 with contextlib.suppress(Exception):

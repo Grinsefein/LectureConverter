@@ -634,6 +634,8 @@ def default_settings() -> dict[str, object]:
     return {
         "advanced_mode": False,
         "target_mode": "file",
+        "background_index_enabled": True,
+        "background_index_interval_seconds": 30,
         "source_path": "",
         "output_dir": "",
         "preset_id": default_preset.preset_id,
@@ -793,6 +795,12 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
         return {
             "advanced_mode": bool(data.get("advanced_mode", False)),
             "target_mode": target_mode,
+            "background_index_enabled": bool(
+                data.get("background_index_enabled", True)
+            ),
+            "background_index_interval_seconds": _safe_int(
+                "background_index_interval_seconds", 30, 5, 3600
+            ),
             "source_path": raw_source,
             "output_dir": str(data.get("output_dir", "")),
             "preset_id": preset_id,

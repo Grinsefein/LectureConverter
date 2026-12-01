@@ -361,7 +361,9 @@ class TestNamerExecutor(unittest.TestCase):
                     "namer_min_keep_bytes": -1,
                     "namer_close_on_source_disconnect": false,
                     "namer_hour_slots": [{"hour": 0, "start": "bad", "end": "10:00"}],
-                    "namer_autoopen_on_drive_insert": true
+                    "namer_autoopen_on_drive_insert": true,
+                    "background_index_enabled": false,
+                    "background_index_interval_seconds": 1
                 }""",
                 encoding="utf-8",
             )
@@ -375,6 +377,8 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertTrue(loaded["namer_autoopen_on_drive_insert"])
             self.assertEqual(loaded["namer_min_keep_bytes"], 0)
             self.assertFalse(loaded["namer_close_on_source_disconnect"])
+            self.assertFalse(loaded["background_index_enabled"])
+            self.assertEqual(loaded["background_index_interval_seconds"], 5)
 
     def test_setup_logger_skips_console_when_stderr_missing(self) -> None:
         with tempfile.TemporaryDirectory() as td:

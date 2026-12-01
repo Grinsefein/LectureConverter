@@ -38,10 +38,15 @@ def detect_source_index_changes(
 
     try:
         root = source_path.resolve()
-    except OSError:
-        return []
+    except (OSError, RuntimeError) as exc:
+        logger.warning("Cannot resolve source path %s: %s", source_path, exc)
+        return [f"inaccessible:{source_path}"]
 
-    files = _source_files(root, logger, cancel_event)
+    try:
+        files = _source_files(root, logger, cancel_event)
+    except (OSError, RuntimeError) as exc:
+        logger.warning("Cannot enumerate source path %s: %s", root, exc)
+        return [f"inaccessible:{root}"]
     if cancel_event is not None and cancel_event.is_set():
         return []
 
@@ -55,7 +60,8 @@ def detect_source_index_changes(
         try:
             resolved = path.resolve()
             st = resolved.stat()
-        except OSError:
+        except (OSError, RuntimeError) as exc:
+            logger.debug("Skipping inaccessible source file %s: %s", path, exc)
             continue
         key = str(resolved)
         seen.add(key)
@@ -83,7 +89,8 @@ def detect_source_index_changes(
             path = Path(key)
             if path.is_relative_to(root) and not path.exists():
                 reasons.append(f"missing:{key}")
-        except (OSError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.debug("Could not check indexed path %s: %s", key, exc)
             continue
 
     return reasons

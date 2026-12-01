@@ -13,6 +13,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from types import TracebackType
 
 from chapelsound.background_index import detect_source_index_changes
 from chapelsound.config import (
@@ -315,6 +316,7 @@ class LectureConverterApp:
             )
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.report_callback_exception = self._report_callback_exception
         self._poll_after_id = self.root.after(100, self._poll_queues)
         self._namer_startup_after_id = self.root.after(250, self._run_startup_namer_tasks)
         self._schedule_background_tick(1500)
@@ -1882,9 +1884,9 @@ class LectureConverterApp:
 
     def _background_tick(self) -> None:
         self._background_after_id = None
-        self._drain_background_results()
         force = self._background_force_check
         try:
+            self._drain_background_results()
             if not self.background_index_var.get() and not force:
                 return
             if time.monotonic() < self._background_next_scan_at:
@@ -1966,46 +1968,57 @@ class LectureConverterApp:
                 msg = self._background_queue.get_nowait()
             except queue.Empty:
                 return
-            kind = msg[0]
-            if kind == "background_changes":
+            try:
+                kind = msg[0]
+                if kind == "background_changes":
+                    self.logger.info(
+                        "Background index: %d source change(s) detected; scanning.",
+                        int(msg[1]),
+                    )
+                    continue
+                if kind in (
+                    "background_cycle_clean",
+                    "background_cycle_cancelled",
+                    "background_cycle_error",
+                    "background_scan_done",
+                ):
+                    self._background_thread = None
+                    self._background_next_scan_at = (
+                        time.monotonic() + self._background_interval_seconds()
+                    )
+                if kind == "background_cycle_clean":
+                    continue
+                if kind == "background_cycle_cancelled":
+                    self.logger.info("Background index check cancelled.")
+                    continue
+                if kind == "background_cycle_error":
+                    continue
+                if kind != "background_scan_done":
+                    continue
+                summary = msg[1]
+                cancelled = bool(msg[2])
+                if cancelled:
+                    self.logger.info("Background index scan cancelled.")
+                    continue
                 self.logger.info(
-                    "Background index: %d source change(s) detected; scanning.",
-                    int(msg[1]),
+                    "Background index updated: %d indexed, %d altered, %d renamed, "
+                    "%d missing.",
+                    summary.get("indexed", 0),
+                    summary.get("altered", 0),
+                    summary.get("renamed", 0),
+                    summary.get("missing", 0),
                 )
-                continue
-            if kind in (
-                "background_cycle_clean",
-                "background_cycle_cancelled",
-                "background_cycle_error",
-                "background_scan_done",
-            ):
-                self._background_thread = None
-                self._background_next_scan_at = (
-                    time.monotonic() + self._background_interval_seconds()
+                if int(summary.get("db_errors", 0)):
+                    self.logger.error(
+                        "Background index reported %d SQLite write failure(s); "
+                        "the next check will retry.",
+                        int(summary["db_errors"]),
+                    )
+                self.refresh_index_table()
+            except Exception:
+                self.logger.exception(
+                    "Failed to handle background index result: %r", msg
                 )
-            if kind == "background_cycle_clean":
-                continue
-            if kind == "background_cycle_cancelled":
-                self.logger.info("Background index check cancelled.")
-                continue
-            if kind == "background_cycle_error":
-                continue
-            if kind != "background_scan_done":
-                continue
-            summary = msg[1]
-            cancelled = bool(msg[2])
-            if cancelled:
-                self.logger.info("Background index scan cancelled.")
-                continue
-            self.logger.info(
-                "Background index updated: %d indexed, %d altered, %d renamed, "
-                "%d missing.",
-                summary.get("indexed", 0),
-                summary.get("altered", 0),
-                summary.get("renamed", 0),
-                summary.get("missing", 0),
-            )
-            self.refresh_index_table()
 
     def _cancel_background_scan(self) -> None:
         self._background_cancel_event.set()
@@ -3501,7 +3514,21 @@ class LectureConverterApp:
                 with contextlib.suppress(Exception):
                     self.root.after_cancel(after_id)
         self._persist_settings()
+        with contextlib.suppress(Exception):
+            logging.shutdown()
         self.root.destroy()
+
+    def _report_callback_exception(
+        self,
+        exc_type: type[BaseException],
+        exc_value: BaseException,
+        exc_traceback: TracebackType | None,
+    ) -> None:
+        """Route Tkinter callback failures to the log instead of stderr."""
+        self.logger.error(
+            "Unhandled Tkinter callback exception",
+            exc_info=(exc_type, exc_value, exc_traceback),
+        )
 
     def _poll_queues(self) -> None:
         new_lines = []
@@ -3630,8 +3657,34 @@ class LectureConverterApp:
         self._poll_after_id = self.root.after(100, self._poll_queues)
 
 
+def _hide_private_console_window() -> None:
+    """Hide a console created just for this process on Windows.
+
+    A console shared with the user's terminal (``GetConsoleProcessList`` has
+    more than one process) is left alone.  This complements the console-free
+    ``run_chapelsound.pyw`` launcher for double-clicked ``.py`` launches.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        pids = (wintypes.DWORD * 8)()
+        if kernel32.GetConsoleProcessList(pids, len(pids)) != 1:
+            return
+        hwnd = kernel32.GetConsoleWindow()
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+    except Exception:
+        # Console suppression is cosmetic; never prevent startup.
+        pass
+
+
 def main() -> None:
     """Launch the ChapelSound Tkinter GUI."""
+    _hide_private_console_window()
     paths = init_runtime_paths(migrate_legacy=True)
     root_window = tk.Tk()
     LectureConverterApp(root_window, runtime_paths=paths)

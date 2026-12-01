@@ -434,8 +434,7 @@ class LectureIndexDB:
     # Album Sets / Lecture Series CRUD
     # -----------------------------------------------------------------------
 
-    @staticmethod
-    def _row_to_album_set(row: sqlite3.Row) -> AlbumSet:
+    def _row_to_album_set(self, row: sqlite3.Row) -> AlbumSet:
         try:
             custom_raw = json.loads(row["custom_tags_json"] or "{}")
             custom_tags = (
@@ -443,7 +442,12 @@ class LectureIndexDB:
                 if isinstance(custom_raw, dict)
                 else {}
             )
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.logger.warning(
+                "Ignoring invalid custom_tags_json for album set %s: %s",
+                row["set_id"],
+                exc,
+            )
             custom_tags = {}
         return AlbumSet(
             set_id=str(row["set_id"]),

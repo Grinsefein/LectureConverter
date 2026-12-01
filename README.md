@@ -83,7 +83,7 @@ python run_chapelsound.py
 python -m chapelsound
 ```
 
-On Windows, double-click `run_chapelsound.pyw` (or use the installed GUI entry point) to launch without a console window.
+On Windows, double-click `run_chapelsound.pyw` (or use the installed GUI entry point) to launch without a console window. Diagnostics go to `logs/` and the in-app **Log** pane; the app does not write to a console.
 
 ## Running Tests
 

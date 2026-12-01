@@ -6,6 +6,7 @@ from datetime import date, datetime
 import logging
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest import mock
@@ -346,6 +347,38 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertFalse(verified_public.exists())
             self.assertTrue(failed_public.is_file())
             self.assertTrue(stale_public.is_file())
+
+    def test_expire_public_testimonies_fails_closed_when_index_is_unreadable(self) -> None:
+        logger = make_test_logger("test_namer_expiry_index_error")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pub_dir = root / "pub"
+            arch_dir = root / "arch"
+            pub_dir.mkdir()
+            arch_dir.mkdir()
+            public = pub_dir / "Dec10_Testimony_Alice.wav"
+            public.write_bytes(b"public")
+            (arch_dir / public.name).write_bytes(b"archive")
+            dec_ts = datetime(2025, 12, 10, 12, 0).timestamp()
+            os.utime(public, (dec_ts, dec_ts))
+
+            class BrokenDB:
+                def get_record(self, key: str) -> dict[str, object] | None:
+                    raise sqlite3.OperationalError("database is locked")
+
+            res = expire_public_testimonies(
+                pub_dir,
+                arch_dir,
+                days=30,
+                today=date(2026, 1, 15),
+                logger=logger,
+                db=BrokenDB(),  # type: ignore[arg-type]
+            )
+
+            self.assertEqual(res.deleted_files, ())
+            self.assertEqual(len(res.errors), 1)
+            self.assertEqual(res.errors[0][0], public)
+            self.assertTrue(public.is_file())
 
     def test_load_settings_validates_namer_keys(self) -> None:
         logger = make_test_logger("test_namer_settings")

@@ -209,12 +209,13 @@ Deleting is previewed first; archive files are never expired.
 
 Settings live in the app data folder (`settings.json`), the index in
 `lecture_index.sqlite3`, and logs in `logs/`. Use **Open log folder** in the app
-to inspect details of any failure.
+to inspect details of any failure. Diagnostics are written to the log file and
+mirrored to the in-app **Log** pane; the app does not write to a console.
 
 On Windows, launch `run_chapelsound.pyw` (or the installed GUI entry point) to
-avoid a console window; `run_chapelsound.py` remains available for terminals and
-PyInstaller builds. If the main window is shorter than its content, a scrollbar
-appears so no control is hidden off-screen.
+avoid a console window. `run_chapelsound.py` remains available for terminals and
+PyInstaller builds, but it uses the same file/GUI logging. If the main window is
+shorter than its content, a scrollbar appears so no control is hidden off-screen.
 
 This manual is also shipped as `docs/USER_MANUAL.md` and can be opened as HTML
 via **Help → Open Manual as HTML**, or saved anywhere with **Help → Save Manual

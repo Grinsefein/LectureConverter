@@ -591,36 +591,49 @@ def setup_logger(
     logger = logging.getLogger(logger_name)
     logger.setLevel(logging.DEBUG)
     logger.propagate = False
+    for handler in list(logger.handlers):
+        handler.close()
     logger.handlers.clear()
-
-    log_file_path.parent.mkdir(parents=True, exist_ok=True)
 
     formatter = logging.Formatter(
         fmt="%(asctime)s | %(levelname)-8s | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    file_handler = RotatingFileHandler(
-        log_file_path,
-        maxBytes=5 * 1024 * 1024,
-        backupCount=5,
-        encoding="utf-8",
-    )
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(formatter)
-    logger.addHandler(file_handler)
-
-    if sys.stderr is not None:
-        console_handler = logging.StreamHandler()
-        console_handler.setLevel(logging.INFO)
-        console_handler.setFormatter(formatter)
-        logger.addHandler(console_handler)
+    file_handler: RotatingFileHandler | None = None
+    file_error: str | None = None
+    try:
+        log_file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            log_file_path,
+            maxBytes=5 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        )
+        file_handler.setLevel(logging.DEBUG)
+        file_handler.setFormatter(formatter)
+        logger.addHandler(file_handler)
+    except OSError as exc:
+        file_error = str(exc)
+        if file_handler is not None:
+            file_handler.close()
+        file_handler = None
 
     if gui_queue is not None:
         gui_handler = GuiLogHandler(gui_queue)
         gui_handler.setLevel(logging.INFO)
         gui_handler.setFormatter(formatter)
         logger.addHandler(gui_handler)
+
+    if file_handler is None:
+        # File logging is best-effort: a read-only or missing data directory
+        # must not prevent the application from starting.  Never fall back to
+        # a console window; the in-app log pane is the user-facing log.
+        if gui_queue is None:
+            logger.addHandler(logging.NullHandler())
+        logger.warning(
+            "File logging unavailable at %s: %s", log_file_path, file_error
+        )
 
     return logger
 

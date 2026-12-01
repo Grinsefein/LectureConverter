@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import queue
+import sqlite3
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from tests.conftest import make_test_logger
 
@@ -138,3 +140,64 @@ class TestBackgroundIndexDetection(unittest.TestCase):
             self.assertFalse(done[2])
             self.assertEqual(done[1]["indexed"], 1)
             self.assertEqual(len(db.list_records()), 1)
+
+    def test_unreadable_source_root_is_not_reported_as_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source"
+            source.mkdir()
+            db = self._db(root)
+            with mock.patch.object(
+                Path, "resolve", side_effect=OSError("permission denied")
+            ):
+                reasons = detect_source_index_changes(
+                    source, db, make_test_logger("background")
+                )
+            self.assertEqual(len(reasons), 1)
+            self.assertTrue(reasons[0].startswith("inaccessible:"))
+
+    def test_background_cycle_reports_database_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            source = root / "source"
+            source.mkdir()
+            (source / "Jan02_hour1_Test_01.wav").write_bytes(b"RIFFxxxxWAVEfmt ")
+
+            class BrokenDB:
+                def get_records_map(self) -> dict[str, dict[str, object]]:
+                    raise sqlite3.OperationalError("database is locked")
+
+            fake = SimpleNamespace(
+                db=BrokenDB(),
+                logger=make_test_logger("background"),
+                _background_cancel_event=threading.Event(),
+                _background_queue=queue.Queue(),
+            )
+            options = ConversionOptions(source_path=source, output_path=None)
+
+            LectureConverterApp._run_background_cycle(fake, options, source)
+
+            messages = []
+            while not fake._background_queue.empty():
+                messages.append(fake._background_queue.get_nowait())
+            self.assertEqual([m[0] for m in messages], ["background_cycle_error"])
+
+    def test_drain_continues_after_a_message_handler_error(self) -> None:
+        log_queue: queue.Queue[tuple] = queue.Queue()
+        log_queue.put(("background_scan_done", {"indexed": 1}, False))
+        log_queue.put(("background_cycle_clean",))
+        logger = mock.Mock()
+        fake = SimpleNamespace(
+            _background_queue=log_queue,
+            _background_thread=object(),
+            _background_next_scan_at=0.0,
+            _background_interval_seconds=lambda: 30,
+            logger=logger,
+            refresh_index_table=mock.Mock(side_effect=RuntimeError("boom")),
+        )
+
+        LectureConverterApp._drain_background_results(fake)
+
+        self.assertTrue(log_queue.empty())
+        logger.exception.assert_called_once()
+

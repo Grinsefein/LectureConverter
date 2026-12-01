@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import threading
 
 from chapelsound.archive import run_archive
@@ -424,11 +425,13 @@ _UNVERIFIED_ARCHIVE_STATES = frozenset(
 
 
 def _lookup_archive_record(db: LectureIndexDB, path: Path) -> dict[str, object] | None:
+    """Return the index row for ``path``, or ``None`` when it is not indexed.
+
+    SQLite errors are intentionally propagated: testimony retention must not
+    confuse an unreadable index with an unindexed archive file.
+    """
     for key in (str(path), str(path.resolve())):
-        try:
-            record = db.get_record(key)
-        except Exception:  # the index must never block retention
-            return None
+        record = db.get_record(key)
         if record is not None:
             return record
     return None
@@ -452,9 +455,15 @@ def _archive_copy_is_verified(
         return False
     suffix = candidate.suffix.lower()
     if suffix == ".flac" and record.get("flac_size") not in (None, ""):
-        return int(record["flac_size"]) == size
+        try:
+            return int(record["flac_size"]) == size
+        except (TypeError, ValueError):
+            return False
     if suffix == ".wav" and record.get("wav_size") not in (None, ""):
-        return int(record["wav_size"]) == size
+        try:
+            return int(record["wav_size"]) == size
+        except (TypeError, ValueError):
+            return False
     return True
 
 
@@ -546,8 +555,16 @@ def expire_public_testimonies(
 
         try:
             archive_copy = _find_archive_counterpart(entry, archive_dir, db)
-        except OSError as exc:
+        except (OSError, sqlite3.Error) as exc:
+            # Fail closed: an unreadable index is not proof that the archive
+            # copy is safe, so the public testimony stays put.
             errors.append((entry, str(exc)))
+            if logger:
+                logger.error(
+                    "Skipping public testimony expiry for %s; archive check failed: %s",
+                    entry,
+                    exc,
+                )
             continue
         if archive_copy is None:
             skipped_no_archive.append(entry)

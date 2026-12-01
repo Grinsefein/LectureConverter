@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
+from chapelsound.gui.app import LectureConverterApp
 from chapelsound.gui.manual import markdown_to_html
 from chapelsound.help_content import USER_MANUAL_MARKDOWN
 
@@ -50,6 +53,21 @@ class TestGuiSmoke(unittest.TestCase):
             docs.read_text(encoding="utf-8"),
             USER_MANUAL_MARKDOWN,
             "docs/USER_MANUAL.md is out of sync with help_content.py",
+        )
+
+    def test_callback_exception_routes_to_logger(self) -> None:
+        logger = mock.Mock()
+        app = SimpleNamespace(logger=logger)
+        try:
+            raise ValueError("boom")
+        except ValueError as exc:
+            LectureConverterApp._report_callback_exception(
+                app, type(exc), exc, exc.__traceback__
+            )
+        logger.error.assert_called_once()
+        self.assertIn(
+            "Unhandled Tkinter callback exception",
+            str(logger.error.call_args.args[0]),
         )
 
     def test_markdown_to_html_renders_structure(self) -> None:

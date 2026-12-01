@@ -16,6 +16,7 @@
 - [x] Close the Auto Namer when the source folder/drive disappears
 - [x] More naming edge-case tests
 - [x] Suppress the Windows terminal popup (`run_chapelsound.pyw`, no console handler under pythonw)
+- [x] Log only to the rotating file log and the in-app Log pane; no stderr/console handler, and Tk callback errors go to the log
 - [x] Mutagen fields: speaker/co-speaker, term, series, title, track, datetime, language, genre, publisher, comment, transcript, recording year, format, filesize, length
 - [x] Eject button for the source drive
 - [x] Explicit pipeline: rename → convert → verify → delete

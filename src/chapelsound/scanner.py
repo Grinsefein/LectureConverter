@@ -273,6 +273,7 @@ def scan_wav_files_into_index(
         "altered": 0,
         "renamed": 0,
         "cloud_only": 0,
+        "db_errors": 0,
     }
 
     records_to_upsert: list[dict[str, object]] = []
@@ -280,6 +281,7 @@ def scan_wav_files_into_index(
     processed_new_keys: set[str] = set()
     missing_candidates: dict[str, dict[str, object]] = {}
     missing_by_sig: dict[tuple[int, str], list[dict[str, object]]] = {}
+    db_write_failed = False
 
     def _archive_fields(rec: dict[str, object]) -> dict[str, object]:
         """Describe the lossless archive that belongs to a source record."""
@@ -335,10 +337,19 @@ def scan_wav_files_into_index(
         for rec in records:
             rec.update(_archive_fields(rec))
 
-    def _flush_pending(include_moved: bool = False) -> None:
-        nonlocal records_to_upsert
+    def _flush_pending(include_moved: bool = False, *, force: bool = False) -> bool:
+        """Persist pending rows, preserving them in memory when SQLite fails.
+
+        Mid-scan flushes stop retrying after the first failure so a locked or
+        temporarily unavailable database cannot turn every source file into a
+        repeated write attempt.  The final flush passes ``force=True`` to try
+        once more before the scan summary reports the failure.
+        """
+        nonlocal records_to_upsert, db_write_failed
         if not records_to_upsert:
-            return
+            return True
+        if db_write_failed and not force:
+            return False
         if include_moved:
             batch = records_to_upsert
             records_to_upsert = []
@@ -358,12 +369,22 @@ def scan_wav_files_into_index(
                     batch.append(rec)
             records_to_upsert = held
         if not batch:
-            return
+            return True
         try:
             _decorate_archive(batch)
             db.batch_upsert(batch)
         except Exception:
-            logger.exception("Could not flush scan results to SQLite")
+            db_write_failed = True
+            summary["db_errors"] += 1
+            # Put the unwritten rows back so the final flush can retry them.
+            records_to_upsert = batch + records_to_upsert
+            logger.exception(
+                "Could not flush %d scan result(s) to SQLite; will retry",
+                len(batch),
+            )
+            return False
+        db_write_failed = False
+        return True
 
     def _pending_record_for_cancelled_item(
         item: dict[str, object],
@@ -769,7 +790,7 @@ def scan_wav_files_into_index(
                 )
 
             summary["indexed"] += 1
-            if len(records_to_upsert) >= 25:
+            if len(records_to_upsert) >= 25 and not db_write_failed:
                 _flush_pending()
             if ui_queue is not None:
                 ui_queue.put(("scan_progress", idx / max(total, 1)))
@@ -864,8 +885,12 @@ def scan_wav_files_into_index(
                                     old_mp3_still_matches = True
                             elif old_st.st_size > 0 and old_mp3_size == old_st.st_size:
                                 old_mp3_still_matches = True
-                        except OSError:
-                            pass
+                        except OSError as exc:
+                            logger.debug(
+                                "Could not inspect old MP3 %s during rename detection: %s",
+                                old_mp3_expected,
+                                exc,
+                            )
 
                     if old_mp3_still_matches:
                         file_state = "renamed_wav_only"
@@ -1003,7 +1028,7 @@ def scan_wav_files_into_index(
                 )
 
             processed_new_keys.add(str(wav_key))
-            if len(records_to_upsert) >= 25:
+            if len(records_to_upsert) >= 25 and not db_write_failed:
                 _flush_pending()
 
         for wav_str, miss_rec in missing_candidates.items():
@@ -1025,18 +1050,31 @@ def scan_wav_files_into_index(
             )
 
         if stale_old_keys and not (cancel_event is not None and cancel_event.is_set()):
-            db.delete_records(stale_old_keys)
-        _decorate_archive(records_to_upsert)
-        db.batch_upsert(records_to_upsert)
-        records_to_upsert.clear()
+            try:
+                db.delete_records(stale_old_keys)
+            except Exception:
+                summary["db_errors"] += 1
+                logger.exception(
+                    "Could not delete %d stale index row(s) during scan",
+                    len(stale_old_keys),
+                )
+        _flush_pending(include_moved=True, force=True)
         logger.info(
-            "Scan complete | indexed=%d cloud_only=%d altered=%d renamed=%d missing=%d",
+            "Scan complete | indexed=%d cloud_only=%d altered=%d renamed=%d missing=%d "
+            "db_errors=%d",
             summary["indexed"],
             summary["cloud_only"],
             summary["altered"],
             summary["renamed"],
             summary["missing"],
+            summary["db_errors"],
         )
+        if summary["db_errors"]:
+            logger.error(
+                "Scan recorded %d SQLite write failure(s); records were retried, "
+                "but rescan if the index looks stale.",
+                summary["db_errors"],
+            )
     finally:
         for item in new_path_items:
             if str(item["wav_key"]) in processed_new_keys:
@@ -1055,7 +1093,10 @@ def scan_wav_files_into_index(
             if still_possible_rename:
                 continue
             records_to_upsert.append(_pending_record_for_cancelled_item(item))
-        _flush_pending(include_moved=False)
+        if not _flush_pending(include_moved=False, force=db_write_failed):
+            # A failed final flush may have left moved rows behind; make one
+            # last attempt that includes them before the scan summary is sent.
+            _flush_pending(include_moved=True, force=True)
         if ui_queue is not None:
             ui_queue.put(("scan_done", summary))
 

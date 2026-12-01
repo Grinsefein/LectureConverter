@@ -184,5 +184,26 @@ class TestLectureIndexDB(unittest.TestCase):
             self.assertEqual(len(db.list_records()), 1)
 
 
+    def test_invalid_album_set_custom_tags_json_falls_back_to_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = LectureIndexDB(
+                Path(td) / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            db.upsert_album_set(AlbumSet(set_id="broken", name="Broken"))
+            conn = sqlite3.connect(str(db.db_path))
+            try:
+                conn.execute(
+                    "UPDATE album_sets SET custom_tags_json = ? WHERE set_id = ?",
+                    ("{not valid json", "broken"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            loaded = db.get_album_set("broken")
+            assert loaded is not None
+            self.assertEqual(loaded.custom_tags, {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import queue
+import sqlite3
 import tempfile
 import threading
 import time
@@ -160,6 +161,95 @@ class TestScanner(unittest.TestCase):
             scan_wav_files_into_index(opts, db, make_test_logger(), ui_q, cancel)
             moved = [r for r in db.list_records() if r.get("status") == "moved"]
             self.assertEqual(moved, [])
+
+
+    def test_scan_retries_transient_db_write_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            wav = create_test_wav(src / "lecture.wav")
+            db = LectureIndexDB(
+                root / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            opts = ConversionOptions(source_path=src, output_path=None)
+            real_upsert = db.batch_upsert
+            calls = {"count": 0}
+
+            def flaky_batch(records: list[dict[str, object]]) -> None:
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    raise sqlite3.OperationalError("database is locked")
+                real_upsert(records)
+
+            with mock.patch.object(db, "batch_upsert", side_effect=flaky_batch):
+                summary = scan_wav_files_into_index(
+                    opts, db, make_test_logger(), None, None
+                )
+
+            self.assertEqual(summary["db_errors"], 1)
+            self.assertGreaterEqual(calls["count"], 2)
+            self.assertIsNotNone(db.get_record(str(wav.resolve())))
+
+    def test_scan_reports_permanent_db_write_failure_without_raising(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            create_test_wav(src / "lecture.wav")
+            db = LectureIndexDB(
+                root / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            opts = ConversionOptions(source_path=src, output_path=None)
+            calls = {"count": 0}
+
+            def failing_batch(records: list[dict[str, object]]) -> None:
+                calls["count"] += 1
+                raise sqlite3.OperationalError("database is locked")
+
+            with mock.patch.object(db, "batch_upsert", side_effect=failing_batch):
+                summary = scan_wav_files_into_index(
+                    opts, db, make_test_logger(), None, None
+                )
+
+            self.assertGreaterEqual(summary["db_errors"], 1)
+            self.assertGreaterEqual(calls["count"], 1)
+            self.assertEqual(db.list_records(), [])
+
+    def test_stale_delete_failure_does_not_block_upsert(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            flac = create_test_wav(src / "lecture.flac")
+            stale_wav = (src / "lecture.wav").resolve()
+            db = LectureIndexDB(
+                root / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            db.upsert_record(
+                {
+                    "wav_path": str(stale_wav),
+                    "rel_key": "lecture.wav",
+                    "mp3_path": "",
+                    "wav_size": flac.stat().st_size,
+                    "wav_mtime_ns": flac.stat().st_mtime_ns,
+                    "wav_checksum": "old",
+                    "status": "converted",
+                }
+            )
+            opts = ConversionOptions(source_path=src, output_path=None)
+
+            with mock.patch.object(
+                db,
+                "delete_records",
+                side_effect=sqlite3.OperationalError("database is locked"),
+            ):
+                summary = scan_wav_files_into_index(
+                    opts, db, make_test_logger(), None, None
+                )
+
+            self.assertEqual(summary["db_errors"], 1)
+            self.assertIsNotNone(db.get_record(str(flac.resolve())))
+            # The stale row survives because the delete failed, but the new
+            # FLAC row must still have been written.
+            self.assertIsNotNone(db.get_record(str(stale_wav)))
 
 
 if __name__ == "__main__":

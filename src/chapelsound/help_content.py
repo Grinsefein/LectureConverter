@@ -57,6 +57,17 @@ the MP3/FLAC companion paths. A scan reports:
 Use the toolbar filters and search box to find rows. **F5** rescans; **Ctrl+F**
 focuses search; **Delete** removes the selected index rows (not files).
 
+### Background index monitor
+
+Advanced mode has **Monitor source folder in background**, enabled by default
+with a check every 30 seconds. The same switch is under **Tools**, which also has
+**Check source folder now**. The monitor compares source size and modification
+time against SQLite and runs the normal index scan only when it finds new,
+changed, missing, restored, or unhashed files. It pauses while a scan or
+conversion is running and resumes afterwards. This is portable polling rather
+than a filesystem event hook, so it also works on removable drives and network
+folders.
+
 ## Metadata and automatic tagging
 
 Open **Metadata…** to edit ID3 fields: title, speaker, album/series, term,

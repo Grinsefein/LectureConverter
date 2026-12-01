@@ -21,10 +21,10 @@
 - [x] Explicit pipeline: rename → convert → verify → delete
 - [x] Three Auto Namer buttons for Recordings, Testimony, and Testimony Archive
 - [x] Scrollable main window so controls are never hidden on short screens
+- [x] Always-on background drive/index monitor with change detection and pause during active jobs
 
 ## Still open
 
 - [ ] Keep auditing broad exception handling so the indexer and logger never lose state
 - [ ] Continue adding naming tests as new recorder filename patterns appear
-- [ ] Optional: background drive watcher/indexer (current decision: Auto Namer auto-opens on drive insert only)
 - [ ] Optional: packaged Windows build (PyInstaller spec around the console-free `.pyw` launcher)

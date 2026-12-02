@@ -4,7 +4,7 @@ A desktop audio conversion, integrity-indexing, ID3 tagging, and optional transc
 
 ## Features
 
-- **Simple & Advanced Modes**: Quick one-click WAV → MP3 conversion in Simple Mode, or full control over presets, output formats (`MP3`, `Opus`, `M4A/AAC`, `OGG Vorbis`, `FLAC`), custom naming patterns (`#`, `{name}`), and parallel workers in Advanced Mode.
+- **Tabbed Simple & Advanced UI**: **Convert**, **Library**, **Log** and **Settings** tabs. Simple Mode is a friendly one-click WAV → MP3 workflow; **Advanced settings** adds presets, output formats (`MP3`, `Opus`, `M4A/AAC`, `OGG Vorbis`, `FLAC`), quality, custom naming patterns (`#`, `{name}`), parallel speed and archiving options.
 - **Behringer XR16 Audio Presets**: Speech cleanup, dynamic leveling for handheld Q&A, worship stereo hi-fi, and a **Left channel only** (`pan=mono|c0=c0`) option so single-sided stereo mic recordings don't lose 6 dB.
 - **Cloud-Placeholder Protection**: Detects OneDrive Files On-Demand (`WINDOWS_CLOUD_PLACEHOLDER_ATTRS`) and macOS `SF_DATALESS` placeholders so scanning never triggers gigabyte downloads unexpectedly.
 - **SQLite Integrity & Rename Index**: Tracks SHA-256 checksums for WAV and MP3 files, detects modified sources/outputs, preserves `renamed_wav_only` links across scans, and exposes one-click *"Rename Old MP3 to Match WAV"*. An optional always-on background monitor compares source size/mtime against the index and rescans only when files are new, changed, missing, restored, or unhashed.
@@ -14,7 +14,7 @@ A desktop audio conversion, integrity-indexing, ID3 tagging, and optional transc
 - **Optional Low-RAM Transcription**: Supports external `whisper-cli` (`whisper.cpp`, ~270–500 MB RAM for `tiny`/`base`), optional `faster-whisper` (`int8` + VAD), or an opt-in OpenAI-compatible transcription API, embedding results directly into MP3 `USLT`/`SYLT` frames and exporting `.srt`/`.txt`.
 - **Auto Namer (WAV Import & Organization)**: Standalone workflow (accessible via **Auto Namer…** or the **Auto Namer** menu) that scans a source/SD folder, classifies recordings, proposes structured folder/file names from SQLite series mappings, lookup tables, and existing recordings, lets you review/edit everything in an Inspection Pane, and runs an explicit **rename → convert → verify → delete** pipeline with size + SHA-256 verification. Includes a **Series Manager**, a <1 minute auto-DELETE safety cap, a persisted **Needs editing** queue for files that must be repaired manually, folder shortcuts, and source-drive eject.
 - **Inline help everywhere**: Hover tooltips on the main controls, Auto Namer rows, settings, and every Library table column, in addition to the pop-up Markdown manual.
-- **Verified FLAC + MP3 dual output**: Produces a small MP3 plus a lightly compressed lossless FLAC master. The source WAV is deleted (by default) only after the FLAC decodes to identical PCM samples and the MP3 passes duration/loudness/envelope checks; the index then re-keys the record to the FLAC. The same engine runs as an Auto Namer post-process.
+- **Verified FLAC + MP3 dual output**: Produces a small MP3 plus a lightly compressed lossless FLAC master. Originals are **kept by default**; if you enable deletion, the source WAV is removed only after the FLAC decodes to identical PCM samples and the MP3 passes duration/loudness/envelope checks. The index then re-keys the record to the FLAC. The same engine runs as an Auto Namer post-process.
 - **Audio Content Checker**: Measures integrated loudness (LUFS), true peak (dBTP), and loudness range with ffmpeg `loudnorm`, flags quiet/loud/clipping outliers against a configurable target (±3 LU by default), and reports the batch loudness spread. Available under **Tools** and in the Auto Namer; it never modifies audio.
 
 ## Documentation
@@ -59,7 +59,9 @@ Recordings are matched against `namer_filename_regex` (default `^REC(?P<date>\d{
 - Configure folders, tables, regex, thresholds, minimum keep duration (`namer_min_keep_seconds`), source-disconnect behaviour (`namer_close_on_source_disconnect`), and lecture hour slots (`namer_hour_slots` + `namer_hour_tolerance_min`) via **Auto Namer → Auto Namer Settings…** (stored in `settings.json`).
 - **Public Testimony Expiry**: On app startup and via **Auto Namer → Expire Public Testimonies Now**, testimonies older than `namer_testimony_public_days` (default `30`) are removed from the public folder only if an identically named copy exists in the archive folder.
 - **Drive Insertion Auto-Open**: When `namer_autoopen_on_drive_insert` is enabled, the app polls `namer_source_dir` and opens the Inspection Pane once whenever the folder/drive appears.
-- **Background Index Monitor**: Advanced mode can poll the main source folder (default every 30 s) and run the normal index scan only when size/mtime changes are detected. It pauses during active scans/conversions. Configure it with `background_index_enabled` and `background_index_interval_seconds`.
+- **Background Index Monitor**: Polls the main source folder (default every 30 s) and runs the normal index scan only when size/mtime changes are detected. It pauses during active scans/conversions. Configure it under **Settings** or with `background_index_enabled` and `background_index_interval_seconds`.
+
+Dark mode is optional via the `theme` extra (`pip install chapelsound[theme]`); without it the app keeps a clean native ttk light theme.
 
 ## Installation
 

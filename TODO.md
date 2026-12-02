@@ -41,20 +41,20 @@
 - [ ] Keep auditing broad exception handling so the indexer and logger never lose state.
 - [ ] Continue adding naming tests as new recorder filename patterns appear.
 
-## Open — GUI redesign (separate commit, after the functional fixes)
+## Done — GUI redesign
 
-- [ ] Turn the single long page into tabs/wizard: **Convert**, **Library**, **Log**, **Settings**.
-  - [ ] Simple Mode shows only source folder, output folder, Start/Cancel and progress. Move VBR quality, FLAC level, workers, FFmpeg args, `-af` filter and "What do these mean?" into a collapsible **Advanced** panel or Settings dialog.
-  - [ ] Replace jargon: "VBR quality (-q:a) 4" → "Quality: Good (recommended)"; "Workers: 2" → "Speed: use 2 CPU cores".
-  - [ ] Put one prominent Start button directly under source/output; progress and status directly under it; enable Cancel only while running.
-  - [ ] Replace the One file / Multiple / Folder radios and three browse buttons with one **Choose…** button plus drag-and-drop.
-  - [ ] Hide options that do not apply: custom pattern fields only when "Custom pattern" is selected; metadata/transcription only when enabled; "Left channel only" and "Force re-convert" only in Advanced.
-  - [ ] Make danger obvious: "⚠ Delete original WAV files when done", default unchecked or one-time confirmation; pre-flight summary such as "13 files → 13 MP3 + 13 FLAC. Originals will be deleted."
-  - [ ] Friendlier progress: "File 1 of 13 · about 1h 49m left", larger font, "0 done, 0 failed", failures in red with "Show errors", and an "Open output folder" button in the completion dialog.
-  - [ ] Clean up the Library table: hide SHA-256 by default; plain-language states instead of ALTERED/PENDING; tooltip or details panel for truncated Notes; empty state "No problems found ✓".
-  - [ ] Visual polish: ~10–11 pt base font, 8–12 px group spacing, correct resize weights, one accent colour, tooltips on every setting, sensible minimum window size.
-  - [ ] Keep pure `ttk` (no new GUI dependency). Consider an optional light/dark theme later only if it needs no new dependency.
-  - [ ] Usability: remember last source folder/settings, plain-name presets (Sermon/speech, Music, Archive only), shortcuts, "Open source folder" button.
+- [x] Turn the single long page into tabs: **Convert**, **Library**, **Log**, **Settings**.
+  - [x] Simple Mode shows source, output, Start/Cancel and progress. VBR quality, FLAC level, workers, FFmpeg args, `-af` filter and "What do these mean?" live under a collapsible **Advanced settings** panel.
+  - [x] Replace jargon: "VBR quality (-q:a) 4" → "Good (recommended) (4)"; "Workers: 2" → "CPU cores to use: 2".
+  - [x] One prominent Start button directly under source/output; progress and status directly under it; Cancel enabled only while running.
+  - [x] Replace the One file / Multiple / Folder radios and three browse buttons with one **Choose…** menu (drag-and-drop deferred).
+  - [x] Hide options that do not apply: custom naming fields only in Advanced; metadata/transcription details only when enabled.
+  - [x] Make danger obvious: "⚠ Delete original WAV files when done", default unchecked, one-time confirmation, and a pre-flight summary such as "13 files → 13 MP3 + 13 FLAC. Originals will be kept."
+  - [x] Friendlier progress: "File 1 of 13 — path", larger line, "0 done, 0 failed", failures in red with **Show errors**, and **Open output folder** in the completion dialog.
+  - [x] Clean up the Library table: hide SHA-256 by default; plain-language statuses; tooltips for truncated Notes; friendly column names.
+  - [x] Visual polish: 11 pt base font, tab spacing, one accent colour, tooltips, sensible minimum window size.
+  - [x] Optional light/dark theme via the `theme` extra (`sv-ttk`), with native-ttk fallback.
+  - [x] Remember last source folder/settings, plain-name presets (Sermon/speech, Music, Archive only), shortcuts, and an **Open source folder** button.
 
 ## Ideas / backlog
 

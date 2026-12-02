@@ -2,25 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from datetime import datetime
 import hashlib
 import logging
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
 
 from chapelsound.config import (
     FILE_STATE_LABELS,
+    FILE_STATE_PLAIN_LABELS,
     HASH_CHUNK_SIZE,
     MACOS_SF_DATALESS,
     WINDOWS_CLOUD_PLACEHOLDER_ATTRS,
 )
 from chapelsound.models import ConversionOptions
-
 
 INVALID_FILENAME_CHARS = '<>:"/\\|?*'
 
@@ -387,6 +387,36 @@ def format_stats_text(stats: dict[str, int]) -> str:
     return " | ".join(parts)
 
 
+def format_stats_sentence(stats: dict[str, int]) -> str:
+    """Return the short, friendly progress sentence used in the Convert tab."""
+    parts = [
+        f"{stats.get('converted', 0)} done",
+        f"{stats.get('failed', 0)} failed",
+    ]
+    if stats.get("skipped", 0):
+        parts.append(f"{stats['skipped']} skipped")
+    if stats.get("cloud_skipped", 0):
+        parts.append(f"{stats['cloud_skipped']} cloud-only")
+    return ", ".join(parts)
+
+
+def build_preflight_summary(
+    found: int,
+    format_label: str,
+    keep_flac: bool,
+    delete_originals: bool,
+) -> str:
+    """Build the one-line summary shown before a conversion starts."""
+    if found <= 0:
+        return "Choose a source file or folder to begin."
+    noun = "file" if found == 1 else "files"
+    outputs = [f"{found} {format_label}"]
+    if keep_flac and format_label.upper() != "FLAC":
+        outputs.append(f"{found} FLAC")
+    originals = "Originals will be deleted." if delete_originals else "Originals will be kept."
+    return f"{found} {noun} → {' + '.join(outputs)}. {originals}"
+
+
 def format_timestamp_display(iso_str: str) -> str:
     if not iso_str:
         return ""
@@ -407,6 +437,11 @@ def format_checksum_short(checksum: str, availability: str = "local") -> str:
 
 def format_file_state_label(file_state: str) -> str:
     return FILE_STATE_LABELS.get(file_state, file_state.upper())
+
+
+def format_file_state_label_plain(file_state: str) -> str:
+    """Plain-language integrity state for the Library table."""
+    return FILE_STATE_PLAIN_LABELS.get(file_state, file_state.replace("_", " ").title())
 
 
 def natural_sort_key(text: str) -> tuple[tuple[int, int | str], ...]:

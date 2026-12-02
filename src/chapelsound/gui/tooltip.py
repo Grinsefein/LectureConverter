@@ -175,3 +175,93 @@ def add_tree_heading_tooltips(
 ) -> TreeHeadingToolTip:
     """Attach column descriptions to a ``ttk.Treeview`` header row."""
     return TreeHeadingToolTip(tree, descriptions)
+
+
+class TreeCellToolTip:
+    """Show the full value of a truncated Treeview cell on hover."""
+
+    def __init__(
+        self,
+        tree: tk.Widget,
+        column: str,
+        *,
+        delay_ms: int = 500,
+        wraplength: int = 520,
+    ) -> None:
+        self.tree = tree
+        self.column = column
+        self.delay_ms = delay_ms
+        self.wraplength = wraplength
+        self._after_id: str | None = None
+        self._tip: tk.Toplevel | None = None
+        self._text = ""
+        self._x = 0
+        self._y = 0
+
+        tree.bind("<Motion>", self._motion, add="+")
+        tree.bind("<Leave>", self._hide, add="+")
+
+    def _cell_text(self, event: tk.Event) -> str:
+        try:
+            row = self.tree.identify_row(event.y)
+            if not row:
+                return ""
+            columns = tuple(str(c) for c in self.tree["columns"])
+            if self.column not in columns:
+                return ""
+            values = self.tree.item(row, "values")
+            index = columns.index(self.column)
+            return str(values[index]) if index < len(values) else ""
+        except (tk.TclError, IndexError, ValueError):
+            return ""
+
+    def _motion(self, event: tk.Event) -> None:
+        text = self._cell_text(event)
+        if text != self._text:
+            self._hide()
+            self._text = text
+            self._x = event.x_root
+            self._y = event.y_root
+            if text:
+                self._after_id = self.tree.after(self.delay_ms, self._show)
+        elif text:
+            self._x = event.x_root
+            self._y = event.y_root
+
+    def _show(self) -> None:
+        self._after_id = None
+        if self._tip is not None or not self._text:
+            return
+        tip = tk.Toplevel(self.tree)
+        tip.wm_overrideredirect(True)
+        tip.wm_geometry(f"+{self._x + 12}+{self._y + 18}")
+        tk.Label(
+            tip,
+            text=self._text,
+            justify=tk.LEFT,
+            background="#ffffe1",
+            relief=tk.SOLID,
+            borderwidth=1,
+            padx=6,
+            pady=4,
+            wraplength=self.wraplength,
+        ).pack()
+        self._tip = tip
+
+    def _hide(self, _event: tk.Event | None = None) -> None:
+        if self._after_id is not None:
+            try:
+                self.tree.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
+
+
+def add_tree_cell_tooltip(tree: tk.Widget, column: str) -> TreeCellToolTip:
+    return TreeCellToolTip(tree, column)

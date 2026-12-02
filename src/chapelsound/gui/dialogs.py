@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import tkinter as tk
 from collections.abc import Callable
 from pathlib import Path
-import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from chapelsound.config import (
@@ -431,6 +431,7 @@ class CompletionDialog(tk.Toplevel):
         message: str,
         output_dir: Path | None,
         on_open_output: Callable[[], None],
+        on_show_errors: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.title(title)
@@ -463,13 +464,119 @@ class CompletionDialog(tk.Toplevel):
 
         ttk.Button(buttons, text="Okay", command=self.destroy).pack(side=tk.RIGHT)
         if can_open:
-            ttk.Button(buttons, text="Go to output folder", command=_open).pack(
+            ttk.Button(buttons, text="Open output folder", command=_open).pack(
+                side=tk.RIGHT, padx=(0, 8)
+            )
+        if on_show_errors is not None:
+            def _errors() -> None:
+                self.destroy()
+                on_show_errors()
+
+            ttk.Button(buttons, text="Show errors", command=_errors).pack(
                 side=tk.RIGHT, padx=(0, 8)
             )
 
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         self.grab_set()
         self.focus_set()
+
+
+class PreflightDialog(tk.Toplevel):
+    """Confirm a conversion batch, especially when originals will be deleted."""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        summary: str,
+        warning: str | None,
+        on_start: Callable[[], None],
+    ) -> None:
+        super().__init__(parent)
+        self.title("Ready to convert")
+        self.transient(parent)
+        self.resizable(False, False)
+        self._on_start = on_start
+
+        body = ttk.Frame(self, padding=16)
+        body.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            body, text="Ready to convert", font=("TkDefaultFont", 12, "bold")
+        ).pack(anchor=tk.W)
+        ttk.Label(body, text=summary, wraplength=440).pack(
+            anchor=tk.W, pady=(8, 0)
+        )
+        if warning:
+            ttk.Label(
+                body,
+                text=warning,
+                wraplength=440,
+                style="Danger.TLabel",
+            ).pack(anchor=tk.W, pady=(8, 0))
+
+        buttons = ttk.Frame(body)
+        buttons.pack(fill=tk.X, pady=(16, 0))
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side=tk.RIGHT)
+        ttk.Button(
+            buttons, text="Start", style="Accent.TButton", command=self._start
+        ).pack(side=tk.RIGHT, padx=(0, 8))
+
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
+        self.bind("<Return>", lambda _e: self._start())
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.grab_set()
+        self.focus_set()
+
+    def _start(self) -> None:
+        self.destroy()
+        self._on_start()
+
+
+class ShowErrorsDialog(tk.Toplevel):
+    """List conversion failures with their full error messages."""
+
+    def __init__(
+        self,
+        parent: tk.Tk,
+        failures: list[dict[str, str]],
+    ) -> None:
+        super().__init__(parent)
+        self.title("Conversion errors")
+        self.transient(parent)
+        self.geometry("760x460")
+        self.minsize(520, 320)
+
+        body = ttk.Frame(self, padding=12)
+        body.pack(fill=tk.BOTH, expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        text = tk.Text(body, wrap=tk.WORD, height=16)
+        scroll = ttk.Scrollbar(body, orient=tk.VERTICAL, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        text.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+
+        blocks: list[str] = []
+        for failure in failures:
+            name = failure.get("name") or "(unknown file)"
+            error = failure.get("error") or "(no error message recorded)"
+            blocks.append(f"{name}\n{error}")
+        content = "\n\n" + "\n\n".join(blocks) if blocks else "No errors recorded."
+        text.insert("1.0", content.strip())
+        text.configure(state=tk.DISABLED)
+
+        buttons = ttk.Frame(body)
+        buttons.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+
+        def _copy() -> None:
+            self.clipboard_clear()
+            self.clipboard_append(content.strip())
+
+        ttk.Button(buttons, text="Copy all", command=_copy).pack(side=tk.LEFT)
+        ttk.Button(buttons, text="Close", command=self.destroy).pack(side=tk.RIGHT)
+
+        self.protocol("WM_DELETE_WINDOW", self.destroy)
 
 
 class TranscriptionDialog(tk.Toplevel):

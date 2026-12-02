@@ -12,15 +12,34 @@ the Auto Namer.
 
 ## Quick start
 
-1. Choose **One audio file**, **Multiple audio files**, or **All audio files in a
-   folder**. Sources may be `.wav` or `.flac`; existing FLAC sources are already
-   the lossless master and only need the MP3 companion.
-2. Pick the source and (optionally) an output folder. By default the MP3 and
-   FLAC are written next to each source file.
-3. Select a preset and click **Start** (or press **Ctrl+Enter**).
-4. Wait for the status column to show **converted**. If the checkbox
-   **Delete source WAV after both outputs verify** is on, the WAV is removed
-   only after the MP3 and FLAC checks pass.
+1. On the **Convert** tab, click **Choose…** and pick audio files or a folder.
+   Sources may be `.wav` or `.flac`; existing FLAC sources are already the
+   lossless master and only need the MP3 companion.
+2. Pick an output folder if you want one. By default the MP3 and FLAC are
+   written next to each source file.
+3. Simple Mode uses a standard speech MP3. Turn on **Advanced settings** when
+   you need presets, other formats, quality, FLAC options or naming patterns.
+4. Click **Start** (or press **Ctrl+Enter**). Progress appears directly below
+   the button, and failures are shown in red with **Show errors**.
+5. Deleting originals is **off by default**. If you enable
+   **⚠ Delete original WAV files when done**, the app asks once before the run
+   and removes a WAV only after the outputs verify.
+
+## The four tabs
+
+- **Convert** — source, output, Start/Cancel, friendly progress and an optional
+  **Advanced settings** panel for presets, format, quality, speed, archiving,
+  metadata and naming.
+- **Library** — every file the app has indexed, with plain-language statuses,
+  filters, search and right-click actions. The SHA-256 column is hidden unless
+  you enable it in Settings.
+- **Log** — the persistent application log, with Copy log, Clear view and a
+  shortcut to the logs folder.
+- **Settings** — theme, SHA-256 column, completion pop-up, delete confirmation,
+  the pre-flight summary, and the background monitor.
+
+Dark mode is optional: install the `theme` extra (`pip install
+chapelsound[theme]`) and choose **Dark** under **Settings → Appearance**.
 
 ## MP3 + FLAC dual output
 
@@ -32,7 +51,7 @@ The default pipeline produces two files for every source:
 | `.flac` | Lossless archive master | 150–400 MB per hour |
 
 * FLAC uses compression level **5** by default (0 = fastest, 12 = smallest).
-  Change it under **Advanced → Keep lossless FLAC archive**.
+  Change it under **Advanced settings → Keep lossless FLAC archive**.
 * The FLAC archive is a raw source master: speech filters are **not** applied
   unless you enable **Apply speech filters to FLAC too**.
 * Source WAVs are never deleted until:
@@ -48,11 +67,11 @@ The default pipeline produces two files for every source:
 The SQLite index stores the source path, size, modification time, SHA-256, and
 the MP3/FLAC companion paths. A scan reports:
 
-* **converted** — output exists and matches the index;
-* **pending** — no output yet;
-* **altered** — the source checksum changed after conversion;
-* **missing** — the source disappeared;
-* **renamed** — the MP3 was renamed but still matches the indexed checksum.
+* **Done** — output exists and matches the index;
+* **Waiting** — no output yet;
+* **Needs re-check** — the source checksum changed after conversion;
+* **Missing** — the source disappeared;
+* **Renamed** — the MP3 was renamed but still matches the indexed checksum.
 
 Use the toolbar filters and search box to find rows. **F5** rescans; **Ctrl+F**
 focuses search; **Delete** removes the selected index rows (not files).
@@ -235,7 +254,8 @@ loud before you publish it.
 | Ctrl+O | Choose source files |
 | Ctrl+Shift+O | Choose a source folder |
 | Ctrl+L | Open the Audio Content Checker |
-| Ctrl+, | Open settings |
+| Ctrl+, | Open Settings |
+| Ctrl+1 … Ctrl+4 | Jump to Convert, Library, Log or Settings |
 
 ## Troubleshooting
 
@@ -245,8 +265,8 @@ loud before you publish it.
   folder next to the app.
 * **Cloud-only files** — files marked as OneDrive/macOS placeholders prompt
   before they are downloaded. Enable **Download OneDrive cloud-only files
-  automatically** (available in both Simple and Advanced Mode) to skip the
-  prompt.
+  automatically** to skip the prompt. The switch is on the Convert tab in both
+  Simple and Advanced settings.
 * **Wrong date parsed** — adjust the Auto Namer regex, or check the file's
   modification time; unmatched names fall back to `mtime`.
 

@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
 import logging
-from logging.handlers import RotatingFileHandler
 import os
-from pathlib import Path
 import queue
 import shutil
 import sys
+from dataclasses import dataclass
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from chapelsound.filename_regex import validate_source_regex
 from chapelsound.models import AudioMetadata, AudioPreset, OutputFormat
@@ -219,6 +219,25 @@ FILE_STATE_LABELS: dict[str, str] = {
     "inaccessible": "ERROR",
 }
 
+# Plain-language states for the main Library table; the technical labels above
+# remain available in the details dialog and logs.
+FILE_STATE_PLAIN_LABELS: dict[str, str] = {
+    "ok": "OK",
+    "new": "New",
+    "cloud_only": "Cloud-only",
+    "altered": "Needs re-check",
+    "renamed": "Renamed",
+    "renamed_pair": "Renamed (source + output)",
+    "renamed_wav_only": "Renamed (source only)",
+    "renamed_mp3_elsewhere": "Output moved",
+    "renamed_away": "Moved / renamed",
+    "mp3_renamed": "Output renamed",
+    "mp3_missing": "Output missing",
+    "mp3_altered": "Output needs re-check",
+    "missing": "Missing",
+    "inaccessible": "Unreadable",
+}
+
 RENAMED_FILE_STATES = frozenset(
     {
         "renamed",
@@ -331,6 +350,67 @@ OUTPUT_FORMAT_BY_LABEL: dict[str, OutputFormat] = {
 }
 DEFAULT_OUTPUT_FORMAT = "mp3"
 
+# Friendly quality labels shown in the Convert tab. The underlying values stored
+# in settings stay the technical ffmpeg values.
+QUALITY_DISPLAY_LABELS: dict[str, dict[str, str]] = {
+    "mp3": {
+        "0": "Best (largest)",
+        "1": "Very high",
+        "2": "High",
+        "3": "Good",
+        "4": "Good (recommended)",
+        "5": "Smaller",
+        "6": "Compact",
+        "7": "Very small",
+        "8": "Smallest",
+    },
+    "ogg": {
+        "0": "Low",
+        "1": "Low",
+        "2": "Fair",
+        "3": "Fair",
+        "4": "Good",
+        "5": "Good (recommended)",
+        "6": "High",
+        "7": "High",
+        "8": "Very high",
+        "9": "Very high",
+        "10": "Best (largest)",
+    },
+    "opus": {
+        "32": "Smallest",
+        "48": "Small",
+        "64": "Good (recommended)",
+        "96": "High",
+        "128": "Very high",
+        "160": "Best",
+        "192": "Maximum",
+    },
+    "m4a": {
+        "64": "Small",
+        "96": "Good",
+        "128": "Good (recommended)",
+        "160": "High",
+        "192": "Very high",
+        "256": "Best",
+    },
+    "flac": {
+        "0": "Fastest (largest)",
+        "1": "Fast",
+        "2": "Fast",
+        "3": "Balanced",
+        "4": "Balanced",
+        "5": "Balanced (recommended)",
+        "6": "Smaller",
+        "7": "Smaller",
+        "8": "Small",
+        "9": "Small",
+        "10": "Smaller still",
+        "11": "Tiny",
+        "12": "Smallest (slowest)",
+    },
+}
+
 
 def get_output_format(format_id: str) -> OutputFormat:
     return OUTPUT_FORMAT_BY_ID.get(format_id, OUTPUT_FORMAT_BY_ID[DEFAULT_OUTPUT_FORMAT])
@@ -343,7 +423,7 @@ def get_output_format(format_id: str) -> OutputFormat:
 FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     AudioPreset(
         preset_id="basic",
-        label="Basic — Mono MP3 (Recommended)",
+        label="Sermon / speech (recommended)",
         quality="4",
         channels=1,
         sample_rate="source",
@@ -355,7 +435,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="lecture",
-        label="Lecture / Sermon (Clear Speech)",
+        label="Clear speech (lecture)",
         quality="4",
         channels=1,
         sample_rate="44100",
@@ -371,7 +451,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="testimony",
-        label="Testimony / Q&A (Uneven Mic Levels)",
+        label="Uneven mic levels (Q&A)",
         quality="4",
         channels=1,
         sample_rate="44100",
@@ -387,7 +467,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="worship",
-        label="Worship / Live Music (Stereo Hi-Fi)",
+        label="Music / worship (stereo)",
         quality="2",
         channels=2,
         sample_rate="48000",
@@ -399,7 +479,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="service_mix",
-        label="Full Service / Mixed (Speech + Music)",
+        label="Full service (speech + music)",
         quality="3",
         channels=2,
         sample_rate="44100",
@@ -414,7 +494,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="noisy_speech",
-        label="Speech Cleanup (Room / Fan Hum)",
+        label="Noisy room cleanup",
         quality="4",
         channels=1,
         sample_rate="44100",
@@ -430,7 +510,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="compact_archive",
-        label="Lecture — Compact Archive (Small Size)",
+        label="Archive only (small MP3)",
         quality="6",
         channels=1,
         sample_rate="44100",
@@ -441,7 +521,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="raw_transparent",
-        label="Raw / Direct (No Audio Filters)",
+        label="No processing (raw)",
         quality="2",
         channels=0,
         sample_rate="source",
@@ -452,7 +532,7 @@ FFMPEG_PRESETS: tuple[AudioPreset, ...] = (
     ),
     AudioPreset(
         preset_id="custom",
-        label="Custom (Manual FFmpeg Settings)",
+        label="Custom settings",
         quality="4",
         channels=1,
         sample_rate="source",
@@ -664,7 +744,7 @@ def default_settings() -> dict[str, object]:
         "keep_flac_archive": True,
         "flac_compression": "5",
         "archive_apply_filters": False,
-        "delete_wav_after_verify": True,
+        "delete_wav_after_verify": False,
         "naming_mode": "source",
         "naming_pattern": "",
         "naming_start": 1,
@@ -675,6 +755,15 @@ def default_settings() -> dict[str, object]:
         "sort_col": "rel_key",
         "sort_reverse": False,
         "current_folder_only": False,
+        "window_geometry": "1080x760",
+        "active_tab": "convert",
+        "advanced_panel_open": False,
+        "theme": "light",
+        "show_sha256": False,
+        "confirm_delete_wav": True,
+        "show_preflight": True,
+        "last_browse_dir": "",
+        # Legacy geometry keys are still read for migration.
         "simple_geometry": "760x350",
         "advanced_geometry": "1320x840",
         # Metadata & Sets defaults
@@ -846,7 +935,7 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
                 data.get("archive_apply_filters", False)
             ),
             "delete_wav_after_verify": bool(
-                data.get("delete_wav_after_verify", True)
+                data.get("delete_wav_after_verify", False)
             ),
             "naming_mode": naming_mode,
             "naming_pattern": str(data.get("naming_pattern", "")),
@@ -858,6 +947,30 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
             "sort_col": sort_col,
             "sort_reverse": bool(data.get("sort_reverse", False)),
             "current_folder_only": bool(data.get("current_folder_only", False)),
+            "window_geometry": str(
+                data.get(
+                    "window_geometry",
+                    data.get("advanced_geometry", "1080x760"),
+                )
+            ),
+            "active_tab": (
+                str(data.get("active_tab", "convert"))
+                if str(data.get("active_tab", "convert"))
+                in {"convert", "library", "log", "settings"}
+                else "convert"
+            ),
+            "advanced_panel_open": bool(
+                data.get("advanced_panel_open", data.get("advanced_mode", False))
+            ),
+            "theme": (
+                str(data.get("theme", "light"))
+                if str(data.get("theme", "light")) in {"light", "dark"}
+                else "light"
+            ),
+            "show_sha256": bool(data.get("show_sha256", False)),
+            "confirm_delete_wav": bool(data.get("confirm_delete_wav", True)),
+            "show_preflight": bool(data.get("show_preflight", True)),
+            "last_browse_dir": str(data.get("last_browse_dir", "")),
             "simple_geometry": str(data.get("simple_geometry", "760x350")),
             "advanced_geometry": str(data.get("advanced_geometry", "1320x840")),
             "embed_metadata": bool(data.get("embed_metadata", False)),

@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
-from dataclasses import replace
 import logging
 import os
-from pathlib import Path
 import queue
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import replace
+from pathlib import Path
 
 from chapelsound.archive import run_archive
 from chapelsound.autotag import apply_metadata_autofill
@@ -184,7 +184,7 @@ def run_conversion_job(
                 and flac_path.resolve() != mp3_path.resolve()
             )
 
-            ui_queue.put(("current", f"[{idx}/{stats['found']}] {rel_key}"))
+            ui_queue.put(("current", idx, stats["found"], rel_key))
 
             try:
                 st = wav_path.stat()

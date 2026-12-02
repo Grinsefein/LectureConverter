@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font as tkfont, messagebox, ttk
 from types import TracebackType
 
 from chapelsound.background_index import detect_source_index_changes
@@ -98,6 +98,21 @@ from chapelsound.transcriber import run_transcription_job
 
 
 class LectureConverterApp:
+    MODE_LABELS: dict[str, str] = {
+        "file": "One audio file",
+        "files": "Several audio files",
+        "folder": "A folder of audio files",
+    }
+    MODE_VALUES: dict[str, str] = {label: mode for mode, label in MODE_LABELS.items()}
+    STATUS_LABELS: dict[str, str] = {
+        "CONVERTED": "Done",
+        "PENDING": "Waiting",
+        "SKIPPED": "Skipped",
+        "FAILED": "Failed",
+        "MISSING": "Missing",
+        "MOVED": "Moved",
+    }
+
     COLUMN_DEFS: tuple[tuple[str, str, int, str], ...] = (
         ("rel_key", "Relative Source Path", 250, tk.W),
         ("status", "Status", 88, tk.CENTER),
@@ -170,6 +185,13 @@ class LectureConverterApp:
             value=str(self.settings.get("background_index_interval_seconds", 30))
         )
         self.target_mode_var = tk.StringVar(value=str(self.settings["target_mode"]))
+        self.target_mode_display_var = tk.StringVar(
+            value=self.MODE_LABELS.get(
+                str(self.settings["target_mode"]), self.MODE_LABELS["file"]
+            )
+        )
+        self.show_sha_var = tk.BooleanVar(value=False)
+        self._delete_confirmed = False
         self.source_path_var = tk.StringVar(value=str(self.settings["source_path"]))
         self.output_dir_var = tk.StringVar(value=str(self.settings["output_dir"]))
 
@@ -280,6 +302,9 @@ class LectureConverterApp:
         self.ffmpeg_preview_var = tk.StringVar(value="")
         self.summary_var = tk.StringVar(value=format_stats_text({}))
         self.current_file_var = tk.StringVar(value="Ready")
+        self.preflight_var = tk.StringVar(
+            value="Choose a source file or folder to begin."
+        )
         self.progress_percent_var = tk.StringVar(value="0%")
         self.progress_eta_var = tk.StringVar(value="")
 
@@ -324,6 +349,32 @@ class LectureConverterApp:
         self._poll_after_id = self.root.after(100, self._poll_queues)
         self._namer_startup_after_id = self.root.after(250, self._run_startup_namer_tasks)
         self._schedule_background_tick(1500)
+
+    def _configure_styles(self) -> None:
+        """Apply a compact, readable ttk style without external themes."""
+        style = ttk.Style(self.root)
+        defaults = {
+            "TLabel": ("TkDefaultFont", 10),
+            "TButton": ("TkDefaultFont", 10),
+            "TCheckbutton": ("TkDefaultFont", 10),
+            "TRadiobutton": ("TkDefaultFont", 10),
+            "TEntry": ("TkDefaultFont", 10),
+            "TCombobox": ("TkDefaultFont", 10),
+            "TSpinbox": ("TkDefaultFont", 10),
+        }
+        for name, (font_name, size) in defaults.items():
+            style.configure(name, font=(font_name, size))
+        style.configure("TLabelframe.Label", font=("TkDefaultFont", 10, "bold"))
+        style.configure("TNotebook.Tab", padding=(16, 7))
+        style.configure("Accent.TButton", padding=(18, 9))
+        style.configure("Hint.TLabel", foreground="#555555")
+        style.configure("Danger.TCheckbutton", foreground="#b00020")
+        try:
+            base = tkfont.nametofont("TkDefaultFont")
+            if base.cget("size") < 10:
+                base.configure(size=10)
+        except tk.TclError:
+            pass
 
     def _build_ui(self) -> None:
         menubar = tk.Menu(self.root)

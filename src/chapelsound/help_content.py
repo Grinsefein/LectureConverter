@@ -95,11 +95,21 @@ copies them with SHA-256 verification.
 
 ### Classification
 
-* **D / Unused** — filename does not match the recording regex, or the file was
-  previously marked unused.
+* **D / Unused** — filename does not match the recording regex, the file was
+  previously marked unused, or it is shorter than **Minimum keep duration**
+  (default 60 seconds; see the safety cap below).
 * **T / Testimony** — shorter than the testimony threshold (default 15 min).
 * **S / Sunday Service** — recorded on a Sunday.
 * **L / Lecture** — everything else.
+
+### Needs editing
+
+Tick **Needs edit** on a row when the recording must be repaired manually, for
+example when the recorder stopped mid-lecture and started a second file. Add an
+optional note such as “join with the next file”. The mark is stored in SQLite
+(`namer_edit_queue`), shown in the Inspection Pane and the Library, and the row
+is skipped by the normal pipeline until you clear it. Marking never joins or
+cuts audio by itself.
 
 ### Naming
 
@@ -110,6 +120,11 @@ copies them with SHA-256 verification.
 Existing files are never overwritten: collisions get ` (2)`, ` (3)`, and so on.
 Sources are deleted only after the copy is verified, and only when deletion is
 enabled.
+
+Changing the `_{NN}` lecture number in a proposed filename updates that row's
+track tag and renumbers the later lectures in the same folder, so the batch
+stays sequential. Changing the description updates the title tag as well.
+Protected date, week, and hour parts still revert to the generated values.
 
 ### Multiple series in one week
 
@@ -149,12 +164,13 @@ Every confirmed row runs the same explicit pipeline:
 The progress line shows the current stage, and the confirmation dialog repeats
 the order before anything is changed.
 
-### Small-file safety cap
+### Short-recording safety cap
 
-Recordings smaller than **Minimum keep size** (default 5 MB) are automatically
-marked **DELETE**. Change or disable the cap under **Auto Namer Settings…**. Rows
-marked Delete are removed only after you confirm; unused rows are remembered in
-SQLite so they stay unused on later scans.
+Recordings shorter than **Minimum keep duration** (default 60 seconds) are
+automatically marked **DELETE**, whatever their recording type. Files whose
+duration cannot be probed are kept. Change or disable the cap under **Auto Namer
+Settings…**. Rows marked Delete are removed only after you confirm; unused rows
+are remembered in SQLite so they stay unused on later scans.
 
 ### Source disconnect and eject
 
@@ -184,6 +200,27 @@ from the public folder only when a matching archive copy exists. The archive is
 checked for the same name and, for WAVs, for the modern verified `.flac` master.
 Deleting is previewed first; archive files are never expired.
 
+## Audio Content Checker
+
+Open **Tools → Audio Content Checker…** (Ctrl+L), or **Check Audio Levels…** in
+the Auto Namer toolbar, to see whether a batch of recordings is roughly equally
+loud before you publish it.
+
+* The checker runs ffmpeg's `loudnorm` filter in measurement-only mode and
+  reports integrated loudness (**LUFS**), **true peak** (dBTP), and loudness
+  range (LRA). It never changes the audio.
+* Set a **target** (default −16 LUFS, suitable for speech) and a **tolerance**
+  (default ±3 LU). Files outside that window are flagged as too quiet or too
+  loud; peaks above the limit (default −1 dBTP) are flagged as possible clipping.
+* The footer shows the measured count, flagged count, and the loudness spread
+  across the batch. A batch is called consistent when no file is flagged and
+  the spread stays within twice the tolerance.
+* **Add Files…** and **Add Folder…** extend the list; **Copy Report** puts a
+  plain-text summary on the clipboard. Selected index rows (or the current
+  source folder) are pre-loaded when the dialog opens.
+* If outliers are found, convert those files with a loudnorm-based preset (for
+  example **Speech Cleanup**) before copying them to the public folder.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
@@ -197,6 +234,7 @@ Deleting is previewed first; archive files are never expired.
 | Delete | Remove selected index rows |
 | Ctrl+O | Choose source files |
 | Ctrl+Shift+O | Choose a source folder |
+| Ctrl+L | Open the Audio Content Checker |
 | Ctrl+, | Open settings |
 
 ## Troubleshooting
@@ -205,8 +243,10 @@ Deleting is previewed first; archive files are never expired.
   free disk space and the log, then retry.
 * **ffmpeg not found** — install ffmpeg or place `ffmpeg(.exe)` in the `bin`
   folder next to the app.
-* **Cloud-only files** — files marked as OneDrive/macOS placeholders are skipped
-  unless **Allow cloud download** is enabled.
+* **Cloud-only files** — files marked as OneDrive/macOS placeholders prompt
+  before they are downloaded. Enable **Download OneDrive cloud-only files
+  automatically** (available in both Simple and Advanced Mode) to skip the
+  prompt.
 * **Wrong date parsed** — adjust the Auto Namer regex, or check the file's
   modification time; unmatched names fall back to `mtime`.
 

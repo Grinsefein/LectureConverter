@@ -127,7 +127,7 @@ TRANSCRIPTION_MODELS: tuple[str, ...] = ("tiny", "base", "small")
 DEFAULT_NAMER_FILENAME_REGEX = r"^REC(?P<date>\d{8})[_-]?(?P<time>\d{6})\.wav$"
 DEFAULT_NAMER_TESTIMONY_MAX_SECONDS = 900
 DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS = 30
-DEFAULT_NAMER_MIN_KEEP_BYTES = 5 * 1024 * 1024
+DEFAULT_NAMER_MIN_KEEP_SECONDS = 60
 DEFAULT_NAMER_HOUR_TOLERANCE_MIN = 20
 DEFAULT_NAMER_HOUR_SLOTS: tuple[dict[str, object], ...] = (
     {"hour": 1, "alt_hour": None, "start": "09:30", "end": "10:20"},
@@ -685,6 +685,9 @@ def default_settings() -> dict[str, object]:
         "metadata_autofill": True,
         "metadata_track_start": 1,
         "metadata_title_from_filename": True,
+        # Audio content checker defaults
+        "loudness_target_lufs": -16.0,
+        "loudness_tolerance_lu": 3.0,
         # Optional transcription defaults
         "transcription_enabled": False,
         "transcription_backend": "whisper_cpp",
@@ -707,7 +710,7 @@ def default_settings() -> dict[str, object]:
         "namer_filename_regex": DEFAULT_NAMER_FILENAME_REGEX,
         "namer_testimony_max_seconds": DEFAULT_NAMER_TESTIMONY_MAX_SECONDS,
         "namer_testimony_public_days": DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
-        "namer_min_keep_bytes": DEFAULT_NAMER_MIN_KEEP_BYTES,
+        "namer_min_keep_seconds": DEFAULT_NAMER_MIN_KEEP_SECONDS,
         "namer_close_on_source_disconnect": True,
         "namer_hour_slots": [dict(item) for item in DEFAULT_NAMER_HOUR_SLOTS],
         "namer_hour_tolerance_min": DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
@@ -765,6 +768,13 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
         def _safe_int(key: str, fallback: int, low: int, high: int) -> int:
             try:
                 value = int(data.get(key, fallback))
+            except (TypeError, ValueError):
+                return fallback
+            return max(low, min(high, value))
+
+        def _safe_float(key: str, fallback: float, low: float, high: float) -> float:
+            try:
+                value = float(data.get(key, fallback))
             except (TypeError, ValueError):
                 return fallback
             return max(low, min(high, value))
@@ -859,6 +869,12 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
             "metadata_title_from_filename": bool(
                 data.get("metadata_title_from_filename", True)
             ),
+            "loudness_target_lufs": _safe_float(
+                "loudness_target_lufs", -16.0, -40.0, -5.0
+            ),
+            "loudness_tolerance_lu": _safe_float(
+                "loudness_tolerance_lu", 3.0, 0.5, 20.0
+            ),
             "transcription_enabled": bool(data.get("transcription_enabled", False)),
             "transcription_backend": backend,
             "transcription_model": tr_model,
@@ -903,11 +919,11 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
                 0,
                 36500,
             ),
-            "namer_min_keep_bytes": _safe_int(
-                "namer_min_keep_bytes",
-                DEFAULT_NAMER_MIN_KEEP_BYTES,
+            "namer_min_keep_seconds": _safe_int(
+                "namer_min_keep_seconds",
+                DEFAULT_NAMER_MIN_KEEP_SECONDS,
                 0,
-                10**12,
+                86400,
             ),
             "namer_close_on_source_disconnect": bool(
                 data.get("namer_close_on_source_disconnect", True)

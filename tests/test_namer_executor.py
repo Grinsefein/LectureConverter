@@ -55,7 +55,7 @@ class TestNamerExecutor(unittest.TestCase):
                 recordings_dir=rec,
                 testimony_dir=pub_t,
                 testimony_archive_dir=arch_t,
-                min_keep_bytes=0,
+                min_keep_seconds=0,
             )
             durations = {
                 f_lec: 2400.0,
@@ -135,6 +135,35 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertEqual(res2.error_count, 0)
             self.assertEqual(db.list_namer_unused_keys(), set())
 
+    def test_needs_editing_row_is_skipped_and_source_kept(self) -> None:
+        logger = make_test_logger("test_namer_needs_edit")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            src.mkdir()
+            wav = src / "REC20260102_093000.wav"
+            wav.write_bytes(b"important-original-wav")
+            db = LectureIndexDB(root / "idx.sqlite", logger, journal_mode="DELETE")
+            cfg = NamerConfig(source_dir=src, recordings_dir=rec, min_keep_seconds=0)
+            rows, _, _ = plan_batch(
+                cfg, duration_provider=lambda _p: 2400.0, db=db
+            )
+            db.upsert_namer_edit(rows[0].source_key, str(wav), "join the parts")
+            rows, _, _ = plan_batch(
+                cfg, duration_provider=lambda _p: 2400.0, db=db
+            )
+            self.assertTrue(rows[0].needs_editing)
+
+            res = execute_plan(
+                rows, cfg, delete_copied_sources=True, logger=logger, db=db
+            )
+            self.assertTrue(wav.exists())
+            self.assertEqual(res.copied_count, 0)
+            self.assertEqual(res.deleted_count, 0)
+            self.assertEqual(res.outcomes[0].action, "needs_editing")
+            self.assertFalse((rec / rows[0].edited_rel_path).exists())
+
     def test_verification_failure_preserves_source(self) -> None:
         logger = make_test_logger("test_namer_verify_fail")
         with tempfile.TemporaryDirectory() as td:
@@ -145,7 +174,7 @@ class TestNamerExecutor(unittest.TestCase):
             wav = src / "REC20260102_093000.wav"
             wav.write_bytes(b"important-original-wav")
             cfg = NamerConfig(
-                source_dir=src, recordings_dir=rec, min_keep_bytes=0
+                source_dir=src, recordings_dir=rec, min_keep_seconds=0
             )
             rows, _, _ = plan_batch(cfg, duration_provider=lambda _p: 2400.0)
 
@@ -391,7 +420,7 @@ class TestNamerExecutor(unittest.TestCase):
                     "namer_testimony_max_seconds": -5,
                     "namer_testimony_public_days": 45,
                     "namer_hour_tolerance_min": "not-an-int",
-                    "namer_min_keep_bytes": -1,
+                    "namer_min_keep_seconds": -1,
                     "namer_close_on_source_disconnect": false,
                     "namer_hour_slots": [{"hour": 0, "start": "bad", "end": "10:00"}],
                     "namer_autoopen_on_drive_insert": true,
@@ -408,7 +437,7 @@ class TestNamerExecutor(unittest.TestCase):
             self.assertEqual(loaded["namer_hour_tolerance_min"], 20)
             self.assertEqual(len(loaded["namer_hour_slots"]), 7)  # type: ignore[arg-type]
             self.assertTrue(loaded["namer_autoopen_on_drive_insert"])
-            self.assertEqual(loaded["namer_min_keep_bytes"], 0)
+            self.assertEqual(loaded["namer_min_keep_seconds"], 0)
             self.assertFalse(loaded["namer_close_on_source_disconnect"])
             self.assertFalse(loaded["background_index_enabled"])
             self.assertEqual(loaded["background_index_interval_seconds"], 5)

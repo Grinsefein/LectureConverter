@@ -183,6 +183,30 @@ class TestLectureIndexDB(unittest.TestCase):
             self.assertEqual(removed, 2)
             self.assertEqual(len(db.list_records()), 1)
 
+    def test_namer_needs_editing_queue_round_trip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db = LectureIndexDB(
+                Path(td) / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            self.assertEqual(db.list_namer_edit_keys(), set())
+
+            db.upsert_namer_edit("file|1|2", "/src/file.wav", "join with part 2")
+            self.assertEqual(db.list_namer_edit_keys(), {"file|1|2"})
+            self.assertEqual(
+                db.namer_edit_map_by_path(),
+                {"/src/file.wav": "join with part 2"},
+            )
+            entry = db.namer_edit_map()["file|1|2"]
+            self.assertEqual(entry["source_path"], "/src/file.wav")
+            self.assertEqual(entry["note"], "join with part 2")
+
+            db.upsert_namer_edit("file|1|2", "/src/file.wav", "updated note")
+            self.assertEqual(
+                db.namer_edit_map()["file|1|2"]["note"], "updated note"
+            )
+            self.assertEqual(db.remove_namer_edit("file|1|2"), 1)
+            self.assertEqual(db.list_namer_edit_keys(), set())
+
 
     def test_invalid_album_set_custom_tags_json_falls_back_to_empty(self) -> None:
         with tempfile.TemporaryDirectory() as td:

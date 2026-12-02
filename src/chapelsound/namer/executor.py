@@ -209,6 +209,22 @@ def execute_plan(
             if progress_callback is not None:
                 progress_callback(idx, total, label)
 
+        if row.needs_editing:
+            _stage(f"Needs editing (skipped): {row.old_name}")
+            outcomes.append(
+                FileActionOutcome(
+                    source_path=row.source_path,
+                    rec_type=row.rec_type,
+                    action="needs_editing",
+                )
+            )
+            if logger:
+                logger.info(
+                    "Auto Namer skipped %s because it is marked for editing",
+                    row.source_path,
+                )
+            continue
+
         if row.rec_type == "D":
             if row.delete_unused:
                 _stage(f"Delete marked file: {row.old_name}")

@@ -17,13 +17,14 @@ from chapelsound.config import (
     DEFAULT_NAMER_FILENAME_REGEX,
     DEFAULT_NAMER_HOUR_SLOTS,
     DEFAULT_NAMER_HOUR_TOLERANCE_MIN,
-    DEFAULT_NAMER_MIN_KEEP_BYTES,
+    DEFAULT_NAMER_MIN_KEEP_SECONDS,
     DEFAULT_NAMER_TESTIMONY_MAX_SECONDS,
     DEFAULT_NAMER_TESTIMONY_PUBLIC_DAYS,
 )
 from chapelsound.db import LectureIndexDB
 from chapelsound.filename_regex import parse_source_filename, validate_source_regex
 from chapelsound.ffmpeg_runner import find_ffmpeg_executable
+from chapelsound.gui.loudness_dialog import LoudnessDialog
 from chapelsound.fs_utils import eject_path, format_bytes, open_folder_in_file_manager
 from chapelsound.gui.tooltip import add_tooltip
 from chapelsound.models import AudioMetadata, ConversionOptions
@@ -39,6 +40,7 @@ from chapelsound.namer.models import (
 from chapelsound.namer.naming import enforce_protected_name_parts
 from chapelsound.namer.planner import (
     ExistingRecordingsIndex,
+    apply_edited_lecture_name,
     find_duplicate_targets,
     plan_batch,
     regenerate_batch_paths,
@@ -198,14 +200,14 @@ class NamerSettingsDialog(tk.Toplevel):
             )
         )
         try:
-            min_keep_bytes = int(
-                settings.get("namer_min_keep_bytes", DEFAULT_NAMER_MIN_KEEP_BYTES)
+            min_keep_seconds = int(
+                settings.get(
+                    "namer_min_keep_seconds", DEFAULT_NAMER_MIN_KEEP_SECONDS
+                )
             )
         except (TypeError, ValueError):
-            min_keep_bytes = DEFAULT_NAMER_MIN_KEEP_BYTES
-        self.min_keep_mb_var = tk.StringVar(
-            value=f"{min_keep_bytes / (1024 * 1024):g}"
-        )
+            min_keep_seconds = DEFAULT_NAMER_MIN_KEEP_SECONDS
+        self.min_keep_seconds_var = tk.StringVar(value=str(min_keep_seconds))
         self.close_on_disconnect_var = tk.BooleanVar(
             value=bool(settings.get("namer_close_on_source_disconnect", True))
         )
@@ -257,8 +259,11 @@ class NamerSettingsDialog(tk.Toplevel):
                     "Select Lecture Series TXT Table",
                     [("Text Files", "*.txt"), ("All Files", "*.*")],
                 )
-            ttk.Button(body, text="Browse…", command=cmd).grid(
-                row=row_idx, column=2, padx=(6, 0), pady=3
+            browse_btn = ttk.Button(body, text="Browse…", command=cmd)
+            browse_btn.grid(row=row_idx, column=2, padx=(6, 0), pady=3)
+            add_tooltip(
+                browse_btn,
+                f"Choose the {label_text.rstrip(':').lower()}.",
             )
             row_idx += 1
 
@@ -284,8 +289,13 @@ class NamerSettingsDialog(tk.Toplevel):
         test_row = ttk.Frame(body)
         test_row.grid(row=row_idx, column=0, columnspan=3, sticky="ew", pady=(0, 6))
         ttk.Label(test_row, text="Test sample:").pack(side=tk.LEFT)
-        ttk.Entry(test_row, textvariable=self.regex_sample_var, width=34).pack(
-            side=tk.LEFT, padx=(6, 6)
+        sample_entry = ttk.Entry(
+            test_row, textvariable=self.regex_sample_var, width=34
+        )
+        sample_entry.pack(side=tk.LEFT, padx=(6, 6))
+        add_tooltip(
+            sample_entry,
+            "Example filename to test against the regex, e.g. REC20260105_093000.wav.",
         )
         test_btn = ttk.Button(test_row, text="Test Regex", command=self._test_regex)
         test_btn.pack(side=tk.LEFT)
@@ -352,20 +362,23 @@ class NamerSettingsDialog(tk.Toplevel):
 
         min_keep_frame = ttk.Frame(body)
         min_keep_frame.grid(row=row_idx, column=0, columnspan=3, sticky="ew", pady=4)
-        ttk.Label(min_keep_frame, text="Minimum keep size (MB):").pack(side=tk.LEFT)
+        ttk.Label(min_keep_frame, text="Minimum keep duration (seconds):").pack(
+            side=tk.LEFT
+        )
         min_keep_spin = ttk.Spinbox(
             min_keep_frame,
             from_=0,
-            to=100000,
-            increment=0.5,
-            textvariable=self.min_keep_mb_var,
+            to=86400,
+            increment=5,
+            textvariable=self.min_keep_seconds_var,
             width=8,
         )
         min_keep_spin.pack(side=tk.LEFT, padx=(4, 14))
         add_tooltip(
             min_keep_spin,
-            "Recordings smaller than this are auto-marked DELETE (default 5 MB). "
-            "Set to 0 to disable the size cap.",
+            "Recordings shorter than this are auto-marked DELETE (default 60 seconds). "
+            "Applies to every recording type. Set to 0 to disable the duration cap. "
+            "Files whose duration cannot be probed are kept.",
         )
         ttk.Label(
             min_keep_frame,
@@ -374,18 +387,30 @@ class NamerSettingsDialog(tk.Toplevel):
         ).pack(side=tk.LEFT)
         row_idx += 1
 
-        ttk.Checkbutton(
+        autoopen_chk = ttk.Checkbutton(
             body,
             text="Auto-open Inspection Pane when source folder/drive appears",
             variable=self.autoopen_var,
-        ).grid(row=row_idx, column=0, columnspan=3, sticky=tk.W, pady=(6, 4))
+        )
+        autoopen_chk.grid(row=row_idx, column=0, columnspan=3, sticky=tk.W, pady=(6, 4))
+        add_tooltip(
+            autoopen_chk,
+            "Open the Auto Namer automatically when the configured source drive "
+            "or folder becomes available.",
+        )
         row_idx += 1
 
-        ttk.Checkbutton(
+        close_chk = ttk.Checkbutton(
             body,
             text="Close Inspection Pane when the source folder/drive disappears",
             variable=self.close_on_disconnect_var,
-        ).grid(row=row_idx, column=0, columnspan=3, sticky=tk.W, pady=(0, 8))
+        )
+        close_chk.grid(row=row_idx, column=0, columnspan=3, sticky=tk.W, pady=(0, 8))
+        add_tooltip(
+            close_chk,
+            "Close the Auto Namer if the source drive is unplugged, so a half-run "
+            "batch cannot continue.",
+        )
         row_idx += 1
 
         # Lecture Hour Slots editor
@@ -424,12 +449,22 @@ class NamerSettingsDialog(tk.Toplevel):
 
         slot_btns = ttk.Frame(slots_frame)
         slot_btns.pack(fill=tk.X)
-        ttk.Button(slot_btns, text="Add Slot", command=self._add_empty_slot).pack(
-            side=tk.LEFT, padx=(0, 6)
+        add_slot_btn = ttk.Button(
+            slot_btns, text="Add Slot", command=self._add_empty_slot
         )
-        ttk.Button(
+        add_slot_btn.pack(side=tk.LEFT, padx=(0, 6))
+        add_tooltip(
+            add_slot_btn,
+            "Add another lecture hour slot with its start/end window.",
+        )
+        reset_slots_btn = ttk.Button(
             slot_btns, text="Reset Default Slots", command=self._reset_default_slots
-        ).pack(side=tk.LEFT)
+        )
+        reset_slots_btn.pack(side=tk.LEFT)
+        add_tooltip(
+            reset_slots_btn,
+            "Restore the built-in hour slots (09:30, 11:15, 14:00 and so on).",
+        )
 
         raw_slots = settings.get("namer_hour_slots")
         initial_slots = (
@@ -441,10 +476,12 @@ class NamerSettingsDialog(tk.Toplevel):
 
         btns = ttk.Frame(body)
         btns.grid(row=row_idx, column=0, columnspan=3, sticky="ew", pady=(4, 0))
-        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side=tk.RIGHT)
-        ttk.Button(btns, text="Save", command=self._save).pack(
-            side=tk.RIGHT, padx=(0, 8)
-        )
+        cancel_btn = ttk.Button(btns, text="Cancel", command=self.destroy)
+        cancel_btn.pack(side=tk.RIGHT)
+        add_tooltip(cancel_btn, "Close without saving any changes on this screen.")
+        save_btn = ttk.Button(btns, text="Save", command=self._save)
+        save_btn.pack(side=tk.RIGHT, padx=(0, 8))
+        add_tooltip(save_btn, "Validate and save these Auto Namer settings.")
 
         self.grab_set()
         self.focus_set()
@@ -563,17 +600,17 @@ class NamerSettingsDialog(tk.Toplevel):
             return
 
         try:
-            min_keep_mb = float(self.min_keep_mb_var.get().strip())
-            if min_keep_mb < 0:
+            min_keep_seconds = int(self.min_keep_seconds_var.get().strip())
+            if not (0 <= min_keep_seconds <= 86400):
                 raise ValueError
         except ValueError:
             messagebox.showerror(
                 "Invalid Value",
-                "Minimum keep size must be a number of megabytes (0 disables the cap).",
+                "Minimum keep duration must be a whole number of seconds "
+                "between 0 and 86400 (0 disables the cap).",
                 parent=self,
             )
             return
-        min_keep_bytes = int(round(min_keep_mb * 1024 * 1024))
 
         parsed_slots: list[dict[str, object]] = []
         for idx, rw in enumerate(self._slot_rows, start=1):
@@ -612,7 +649,7 @@ class NamerSettingsDialog(tk.Toplevel):
             "namer_filename_regex": regex_text,
             "namer_testimony_max_seconds": max_sec,
             "namer_testimony_public_days": public_days,
-            "namer_min_keep_bytes": min_keep_bytes,
+            "namer_min_keep_seconds": min_keep_seconds,
             "namer_hour_slots": parsed_slots,
             "namer_hour_tolerance_min": tolerance_min,
             "namer_autoopen_on_drive_insert": bool(self.autoopen_var.get()),
@@ -641,6 +678,7 @@ class _InspectionRowWidgets:
         on_desc_changed: Callable[[int], None],
         on_testimony_changed: Callable[[int, bool], None],
         on_delete_unused_toggled: Callable[[int], None],
+        on_edit_changed: Callable[[int], None],
     ) -> None:
         self.row_index = row_index
         self.planned = planned
@@ -719,18 +757,9 @@ class _InspectionRowWidgets:
         self._owned_widgets.append(self.options_frame)
 
         # Row divider
-        details_parts = [
-            planned.recorded_at.strftime("%Y-%m-%d %H:%M"),
-            _format_duration(planned.duration_seconds),
-            format_bytes(planned.size),
-        ]
-        if planned.rec_type == "L":
-            details_parts.append(f"hour {planned.hour}")
-            details_parts.append(f"#{planned.series_index:02d}")
-        details_parts.append(str(planned.source_path))
         self.details_label = ttk.Label(
             table_parent,
-            text="  ·  ".join(details_parts),
+            text="",
             foreground="#666666",
             font=("TkDefaultFont", 8),
         )
@@ -749,6 +778,8 @@ class _InspectionRowWidgets:
         self._owned_widgets.append(self.separator)
 
         self.delete_var = tk.BooleanVar(value=planned.delete_unused)
+        self.edit_var = tk.BooleanVar(value=planned.needs_editing)
+        self.edit_note_var = tk.StringVar(value=planned.edit_note)
         self.cross_week_var = tk.BooleanVar(value=planned.cross_week)
         self.series_var = tk.StringVar(value=planned.series)
         self.desc_var = tk.StringVar(value=planned.description)
@@ -759,8 +790,25 @@ class _InspectionRowWidgets:
         self._on_desc_changed = on_desc_changed
         self._on_testimony_changed = on_testimony_changed
         self._on_delete_unused_toggled = on_delete_unused_toggled
+        self._on_edit_changed = on_edit_changed
 
         self.rebuild_options()
+        self.update_details()
+
+    def update_details(self) -> None:
+        """Refresh the grey metadata line under the row."""
+        parts = [
+            self.planned.recorded_at.strftime("%Y-%m-%d %H:%M"),
+            _format_duration(self.planned.duration_seconds),
+            format_bytes(self.planned.size),
+        ]
+        if self.planned.rec_type == "L":
+            parts.append(f"hour {self.planned.hour}")
+            parts.append(f"#{self.planned.series_index:02d}")
+        if self.planned.needs_editing:
+            parts.insert(0, "✎ NEEDS EDIT")
+        parts.append(str(self.planned.source_path))
+        self.details_label.configure(text="  ·  ".join(parts))
 
     def destroy(self) -> None:
         for widget in self._owned_widgets:
@@ -857,6 +905,36 @@ class _InspectionRowWidgets:
                 "public folder.",
             )
 
+        edit_chk = ttk.Checkbutton(
+            self.options_frame,
+            text="Needs edit",
+            variable=self.edit_var,
+            command=self._save_edit,
+        )
+        edit_chk.pack(side=tk.LEFT, padx=(8, 0))
+        add_tooltip(
+            edit_chk,
+            "Mark this file for manual editing (for example, a lecture that was "
+            "stopped and restarted as two files). Marked files are skipped by the "
+            "normal pipeline until the mark is cleared.",
+        )
+        note_entry = ttk.Entry(
+            self.options_frame, textvariable=self.edit_note_var, width=14
+        )
+        note_entry.pack(side=tk.LEFT, padx=(4, 0))
+        add_tooltip(
+            note_entry,
+            "Optional note, e.g. 'join with REC20260102_103500.wav'.",
+        )
+        note_entry.bind("<FocusOut>", lambda _e: self._save_edit())
+        note_entry.bind("<Return>", lambda _e: self._save_edit())
+
+    def _save_edit(self) -> None:
+        self.planned.needs_editing = bool(self.edit_var.get())
+        self.planned.edit_note = self.edit_note_var.get().strip()
+        self.update_details()
+        self._on_edit_changed(self.row_index)
+
 
 class NamerInspectionDialog(tk.Toplevel):
     """Interactive inspection pane for reviewing and executing an Auto Namer batch."""
@@ -946,6 +1024,10 @@ class NamerInspectionDialog(tk.Toplevel):
         self.settings_btn.pack(side=tk.RIGHT, padx=(6, 0))
         self.rescan_btn = ttk.Button(toolbar, text="Rescan", command=self.rescan)
         self.rescan_btn.pack(side=tk.RIGHT)
+        self.levels_btn = ttk.Button(
+            toolbar, text="Check Audio Levels…", command=self._check_audio_levels
+        )
+        self.levels_btn.pack(side=tk.RIGHT, padx=(0, 6))
 
         add_tooltip(
             self.expire_btn,
@@ -960,6 +1042,11 @@ class NamerInspectionDialog(tk.Toplevel):
         add_tooltip(
             self.rescan_btn,
             "Re-read the source folder and rebuild the plan without closing this window.",
+        )
+        add_tooltip(
+            self.levels_btn,
+            "Measure LUFS and true peak for the planned recordings. Use it to spot "
+            "quiet/loud outliers before copying; files are only read.",
         )
 
         dir_bar = ttk.Frame(outer)
@@ -1376,6 +1463,7 @@ class NamerInspectionDialog(tk.Toplevel):
                 on_desc_changed=self._on_desc_changed,
                 on_testimony_changed=self._on_testimony_changed,
                 on_delete_unused_toggled=self._on_delete_unused_toggled,
+                on_edit_changed=self._on_edit_changed,
             )
             self.row_widgets.append(rw)
 
@@ -1412,6 +1500,11 @@ class NamerInspectionDialog(tk.Toplevel):
             notes.append(
                 f"{ambiguous_series} lecture(s) are in a week with multiple series — "
                 "choose the series in the row dropdown."
+            )
+        edit_count = sum(1 for r in self.rows if r.needs_editing)
+        if edit_count:
+            notes.append(
+                f"{edit_count} file(s) marked for editing — they will be skipped."
             )
         self.banner_var.set("  |  ".join(notes))
 
@@ -1452,6 +1545,12 @@ class NamerInspectionDialog(tk.Toplevel):
         row.edited_rel_path = corrected
         if rw.new_name_var.get() != corrected:
             rw.new_name_var.set(corrected)
+        if apply_edited_lecture_name(self.rows, row, corrected, sep=os.sep):
+            self._sync_row_entries_from_model()
+            if row.rec_type == "L":
+                rw.desc_var.set(row.description)
+            for widgets in self.row_widgets:
+                widgets.update_details()
         self._refresh_duplicate_highlights()
         self._refresh_banner_warnings(extra_message=msg if reverted else "")
 
@@ -1532,28 +1631,72 @@ class NamerInspectionDialog(tk.Toplevel):
         row.delete_unused = bool(rw.delete_var.get())
         rw.type_text_var.set(_type_display_label(row.rec_type, row.delete_unused))
 
+    def _on_edit_changed(self, idx: int) -> None:
+        row = self.rows[idx]
+        rw = self.row_widgets[idx]
+        row.needs_editing = bool(rw.edit_var.get())
+        row.edit_note = rw.edit_note_var.get().strip()
+        if row.needs_editing:
+            self.db.upsert_namer_edit(
+                row.source_key, str(row.source_path), row.edit_note
+            )
+        else:
+            self.db.remove_namer_edit(row.source_key)
+        self._refresh_banner_warnings()
+
     def _validate_all_rows_before_confirm(self) -> list[str]:
         reverted_msgs: list[str] = []
+        pending: list[tuple[PlannedFile, _InspectionRowWidgets, str, bool, str]] = []
         for idx in range(len(self.rows)):
             row = self.rows[idx]
             rw = self.row_widgets[idx]
+            note = rw.edit_note_var.get().strip()
+            needs_edit = bool(rw.edit_var.get())
+            if (needs_edit, note) != (row.needs_editing, row.edit_note):
+                # Persist a note the user typed but did not commit with Return.
+                self._on_edit_changed(idx)
             corrected, reverted, msg = enforce_protected_name_parts(
                 rw.new_name_var.get(), row, sep=os.sep
             )
-            row.edited_rel_path = corrected
             if rw.new_name_var.get() != corrected:
                 rw.new_name_var.set(corrected)
+            # Only a name that differs from the generated name is an explicit
+            # user edit. Rows renumbered by a previous edit must not overwrite
+            # that renumbering with their stale on-screen value.
+            explicit = corrected != row.generated_rel_path
+            pending.append((row, rw, corrected, explicit, row.generated_rel_path))
             if reverted and msg:
                 reverted_msgs.append(msg)
+
+        for row, rw, corrected, explicit, original_generated in pending:
+            if explicit:
+                row.edited_rel_path = corrected
+                if apply_edited_lecture_name(self.rows, row, corrected, sep=os.sep):
+                    if row.rec_type == "L":
+                        rw.desc_var.set(row.description)
+            elif row.generated_rel_path == original_generated:
+                row.edited_rel_path = corrected
+            # Otherwise the row was renumbered by an earlier edit, and its
+            # generated/edited paths were already updated together.
+        self._sync_row_entries_from_model()
+        for widgets in self.row_widgets:
+            widgets.update_details()
         self._refresh_duplicate_highlights()
         return reverted_msgs
 
     def _validate_required_destinations(self, config: NamerConfig) -> str | None:
-        needs_rec = any(r.rec_type in ("L", "S") for r in self.rows)
-        needs_pub_t = any(
-            r.rec_type == "T" and not r.archive_immediately for r in self.rows
+        needs_rec = any(
+            r.rec_type in ("L", "S") and not r.needs_editing for r in self.rows
         )
-        needs_arch_t = any(r.rec_type == "T" for r in self.rows)
+        needs_pub_t = any(
+            r.rec_type == "T"
+            and not r.archive_immediately
+            and not r.needs_editing
+            for r in self.rows
+        )
+        needs_arch_t = any(
+            r.rec_type == "T" and not r.needs_editing for r in self.rows
+        )
 
         missing: list[str] = []
         if needs_rec and config.recordings_dir is None:
@@ -1705,10 +1848,14 @@ class NamerInspectionDialog(tk.Toplevel):
             self._poll_after_id = self.after(100, self._poll_exec_queue)
 
     def _show_execution_summary(self, result: ExecutionResult) -> None:
+        edit_skipped = sum(
+            1 for o in result.outcomes if o.action == "needs_editing"
+        )
         lines = [
             f"Copied & verified: {result.copied_count}",
             f"Source files deleted: {result.deleted_count}",
             f"Marked Unused: {result.unused_count}",
+            f"Skipped (needs editing): {edit_skipped}",
             f"Errors: {result.error_count}",
         ]
         if result.cancelled:
@@ -1743,6 +1890,35 @@ class NamerInspectionDialog(tk.Toplevel):
             self.rescan()
 
         NamerSettingsDialog(self, self._get_settings(), _on_saved)
+
+    def _check_audio_levels(self) -> None:
+        paths = [row.source_path for row in self.rows if row.rec_type != "D"]
+        if not paths:
+            paths = [row.source_path for row in self.rows]
+        if not paths:
+            messagebox.showinfo(
+                "No Recordings",
+                "The plan is empty. Rescan the source folder first.",
+                parent=self,
+            )
+            return
+        settings = self._get_settings()
+        try:
+            target = float(settings.get("loudness_target_lufs", -16.0))
+        except (TypeError, ValueError):
+            target = -16.0
+        try:
+            tolerance = float(settings.get("loudness_tolerance_lu", 3.0))
+        except (TypeError, ValueError):
+            tolerance = 3.0
+        LoudnessDialog(
+            self,
+            paths,
+            find_ffmpeg_executable() or "ffmpeg",
+            target_lufs=target,
+            tolerance_lu=tolerance,
+            logger=self.logger,
+        )
 
     def _expire_testimonies_now(self) -> None:
         if self._is_executing:

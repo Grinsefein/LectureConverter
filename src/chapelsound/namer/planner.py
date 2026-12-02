@@ -12,7 +12,7 @@ import re
 from typing import TYPE_CHECKING
 
 from chapelsound.ffmpeg_runner import probe_audio_duration
-from chapelsound.fs_utils import format_bytes, find_wav_files
+from chapelsound.fs_utils import find_wav_files
 from chapelsound.namer.models import (
     HourSlot,
     NamerConfig,
@@ -47,6 +47,12 @@ _EXISTING_HOUR_RE = re.compile(
 )
 _EXISTING_SERIES_NUM_RE = re.compile(
     r"^[A-Za-z]{3}\d{2}_hour\d+_[^_]+_(\d+)", re.IGNORECASE
+)
+_EDITED_LECTURE_NAME_RE = re.compile(
+    r"^(?P<mmdd>[A-Za-z]{3}\d{2})_hour(?P<hour>\d+)"
+    r"_(?P<series>[^_\\/]+)_(?P<index>\d{1,4})"
+    r"(?:_(?P<desc>.*))?\.wav$",
+    re.IGNORECASE,
 )
 
 
@@ -286,6 +292,13 @@ def plan_batch(
 ) -> tuple[list[PlannedFile], list[str], ExistingRecordingsIndex]:
     """Scan ``config.source_dir`` and produce an ordered list of ``PlannedFile`` rows."""
     active_unused = unused_keys or set()
+    edit_map: dict[str, dict[str, str]] = {}
+    if db is not None:
+        try:
+            edit_map = db.namer_edit_map()
+        except Exception:
+            if logger:
+                logger.exception("Could not load the needs-editing queue from SQLite")
     existing_index = scan_existing_recordings(config.recordings_dir)
     series_table = load_series_table(config.series_table_path, logger=logger)
     if db is not None:
@@ -353,12 +366,20 @@ def plan_batch(
         testimony_name = "Unknown"
         status_notes: list[str] = []
         delete_unused = False
+        edit_info = edit_map.get(src_key)
+        if edit_info:
+            status_notes.append("Marked for editing (skipped until cleared)")
 
-        if config.min_keep_bytes > 0 and st.st_size < config.min_keep_bytes:
+        if (
+            config.min_keep_seconds > 0
+            and duration is not None
+            and duration < config.min_keep_seconds
+        ):
             rec_type = "D"
             delete_unused = True
             status_notes.append(
-                f"Auto-marked DELETE (below {format_bytes(config.min_keep_bytes)} cap)"
+                "Auto-marked DELETE "
+                f"(shorter than {config.min_keep_seconds} s)"
             )
 
         if parsed.date_from_mtime:
@@ -444,6 +465,8 @@ def plan_batch(
                 edited_rel_path=gen_path,
                 remembered_unused=remembered,
                 status_note="; ".join(status_notes),
+                needs_editing=bool(edit_info),
+                edit_note=str((edit_info or {}).get("note", "")),
             )
         )
 
@@ -541,6 +564,67 @@ def regenerate_batch_paths(
     target_row.edited_rel_path = new_path
 
 
+def apply_edited_lecture_name(
+    rows: list[PlannedFile],
+    target_row: PlannedFile,
+    edited_rel_path: str,
+    sep: str = os.sep,
+) -> bool:
+    """Propagate a manually edited lecture number/description into the model.
+
+    The filename is the user-facing source of truth: parsing it here keeps the
+    embedded tags (track number/description) in sync and renumbers the later
+    lectures in the same folder.  Returns ``True`` when something changed.
+    """
+    if target_row.rec_type != "L":
+        return False
+    normalized = edited_rel_path.replace("\\", sep).replace("/", sep)
+    file_part = normalized.split(sep)[-1]
+    match = _EDITED_LECTURE_NAME_RE.match(file_part)
+    if not match:
+        return False
+    try:
+        new_index = int(match.group("index"))
+    except (TypeError, ValueError):
+        return False
+    if new_index < 1:
+        return False
+
+    changed = False
+    if target_row.series_index != new_index:
+        target_row.series_index = new_index
+        changed = True
+    new_desc = (match.group("desc") or "").strip()
+    if target_row.description != new_desc:
+        target_row.description = new_desc
+        changed = True
+
+    def _folder(text: str) -> str:
+        return text.replace("/", sep).replace("\\", sep).rpartition(sep)[0]
+
+    target_folder = _folder(target_row.generated_rel_path)
+    following = [
+        row
+        for row in rows
+        if row is not target_row
+        and row.rec_type == "L"
+        and _folder(row.generated_rel_path) == target_folder
+        and (row.recorded_at, row.old_name.lower())
+        > (target_row.recorded_at, target_row.old_name.lower())
+    ]
+    following.sort(key=lambda row: (row.recorded_at, row.old_name.lower()))
+    next_index = new_index
+    for row in following:
+        next_index += 1
+        if row.series_index != next_index:
+            row.series_index = next_index
+            changed = True
+        if row.edited_rel_path == row.generated_rel_path:
+            row.generated_rel_path = _build_rel_path_for_row(row, sep=sep)
+            row.edited_rel_path = row.generated_rel_path
+    return changed
+
+
 def find_duplicate_targets(
     rows: list[PlannedFile],
     config: NamerConfig,
@@ -548,7 +632,7 @@ def find_duplicate_targets(
     """Return row indices whose effective destination paths collide within the batch."""
     seen_targets: dict[str, list[int]] = {}
     for idx, row in enumerate(rows):
-        if row.rec_type == "D":
+        if row.rec_type == "D" or row.needs_editing:
             continue
         rel = Path(row.edited_rel_path.replace("\\", "/"))
         if row.rec_type in ("L", "S"):

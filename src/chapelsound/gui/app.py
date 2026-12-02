@@ -21,7 +21,7 @@ from chapelsound.config import (
     APP_DIR,
     CHANNEL_CHOICES,
     CHANNEL_TO_LABEL,
-    DEFAULT_NAMER_MIN_KEEP_BYTES,
+    DEFAULT_NAMER_MIN_KEEP_SECONDS,
     DEFAULT_OUTPUT_FORMAT,
     DEFAULT_WORKERS,
     FFMPEG_PRESETS,
@@ -50,6 +50,7 @@ from chapelsound.fs_utils import (
     SOURCE_AUDIO_SUFFIXES,
     common_source_root,
     compute_sha256_cancellable,
+    find_source_files,
     format_bytes,
     format_checksum_short,
     format_file_state_label,
@@ -68,6 +69,7 @@ from chapelsound.gui.dialogs import (
     NamingDialog,
     TranscriptionDialog,
 )
+from chapelsound.gui.loudness_dialog import LoudnessDialog
 from chapelsound.gui.manual import (
     ManualDialog,
     open_manual_in_browser,
@@ -90,7 +92,7 @@ from chapelsound.models import (
 )
 from chapelsound.namer.executor import expire_public_testimonies
 from chapelsound.namer.models import NamerConfig
-from chapelsound.gui.tooltip import add_tooltip
+from chapelsound.gui.tooltip import add_tooltip, add_tree_heading_tooltips
 from chapelsound.scanner import scan_wav_files_into_index
 from chapelsound.transcriber import run_transcription_job
 
@@ -152,6 +154,7 @@ class LectureConverterApp:
         self._last_output_dir: Path | None = None
 
         self._row_cache: dict[str, dict[str, object]] = {}
+        self._edit_notes_by_path: dict[str, str] = {}
         self._sets_by_label: dict[str, AlbumSet] = {}
         self._sort_col = str(self.settings["sort_col"])
         self._sort_reverse = bool(self.settings["sort_reverse"])
@@ -281,6 +284,7 @@ class LectureConverterApp:
         self.progress_eta_var = tk.StringVar(value="")
 
         self._build_ui()
+        self._attach_tooltips()
         self._build_tree_context_menu()
         self._configure_tree_tags()
         self._update_heading_indicators()
@@ -346,6 +350,12 @@ class LectureConverterApp:
         tools_menu.add_command(
             label="Check source folder now",
             command=self._check_source_now,
+        )
+        tools_menu.add_separator()
+        tools_menu.add_command(
+            label="Audio Content Checker…",
+            accelerator="Ctrl+L",
+            command=self._open_loudness_checker,
         )
         menubar.add_cascade(label="Tools", menu=tools_menu)
 
@@ -486,6 +496,24 @@ class LectureConverterApp:
         )
         self.out_clear_btn.pack(side=tk.LEFT)
 
+        # Cloud-only handling stays visible in Simple Mode: it is a per-run
+        # decision, not a technical encoder setting.
+        self.cloud_row = ttk.Frame(self.paths_frame)
+        self.cloud_row.pack(fill=tk.X, pady=(8, 0))
+        self.cloud_chk = ttk.Checkbutton(
+            self.cloud_row,
+            text="Download OneDrive cloud-only files automatically",
+            variable=self.allow_cloud_var,
+            command=self._schedule_persist_settings,
+        )
+        self.cloud_chk.pack(side=tk.LEFT)
+        add_tooltip(
+            self.cloud_chk,
+            "When enabled, cloud-only OneDrive files are downloaded without asking. "
+            "When disabled, you are prompted before each download. "
+            "Available in both Simple and Advanced Mode.",
+        )
+
         # --- Section 2: Presets, Encoding & Run Controls ---
         self.ctrl_frame = ttk.LabelFrame(
             self.main_frame, text="2. Preset & Conversion", padding=10
@@ -616,14 +644,6 @@ class LectureConverterApp:
         )
         self.force_chk.pack(side=tk.LEFT, padx=(0, 10))
 
-        self.cloud_chk = ttk.Checkbutton(
-            enc_row1,
-            text="Download OneDrive cloud-only",
-            variable=self.allow_cloud_var,
-            command=self._schedule_persist_settings,
-        )
-        self.cloud_chk.pack(side=tk.LEFT)
-
         self.left_only_chk = ttk.Checkbutton(
             enc_row1,
             text="Left channel only",
@@ -699,10 +719,6 @@ class LectureConverterApp:
         add_tooltip(
             self.force_chk,
             "Re-encode files even if a valid MP3 companion already exists",
-        )
-        add_tooltip(
-            self.out_entry,
-            "FFmpeg audio filter string (e.g. speech cleanup / dynamics)",
         )
         add_tooltip(
             self.keep_flac_chk,
@@ -813,20 +829,30 @@ class LectureConverterApp:
 
         naming_mode_row = ttk.Frame(self.naming_frame)
         naming_mode_row.pack(fill=tk.X)
-        ttk.Radiobutton(
+        source_naming_rb = ttk.Radiobutton(
             naming_mode_row,
             text="Same as source (sermon.wav → sermon.mp3)",
             value="source",
             variable=self.naming_mode_var,
             command=self._on_naming_changed,
-        ).pack(side=tk.LEFT, padx=(0, 16))
-        ttk.Radiobutton(
+        )
+        source_naming_rb.pack(side=tk.LEFT, padx=(0, 16))
+        add_tooltip(
+            source_naming_rb,
+            "Keep the source filename and only change the extension.",
+        )
+        custom_naming_rb = ttk.Radiobutton(
             naming_mode_row,
             text="Custom pattern",
             value="custom",
             variable=self.naming_mode_var,
             command=self._on_naming_changed,
-        ).pack(side=tk.LEFT)
+        )
+        custom_naming_rb.pack(side=tk.LEFT)
+        add_tooltip(
+            custom_naming_rb,
+            "Build output names from the pattern below (number + {{name}}).",
+        )
 
         naming_row = ttk.Frame(self.naming_frame)
         naming_row.pack(fill=tk.X, pady=(6, 0))
@@ -973,6 +999,10 @@ class LectureConverterApp:
             state="readonly",
         )
         status_combo.pack(side=tk.LEFT, padx=(4, 10))
+        add_tooltip(
+            status_combo,
+            "Filter index rows by processing status.",
+        )
         status_combo.bind(
             "<<ComboboxSelected>>", lambda _e: self.refresh_index_table()
         )
@@ -986,6 +1016,10 @@ class LectureConverterApp:
             state="readonly",
         )
         state_combo.pack(side=tk.LEFT, padx=(4, 10))
+        add_tooltip(
+            state_combo,
+            "Filter by integrity state (OK, changed, cloud-only, inaccessible).",
+        )
         state_combo.bind(
             "<<ComboboxSelected>>", lambda _e: self.refresh_index_table()
         )
@@ -1057,6 +1091,8 @@ class LectureConverterApp:
         self.root.bind("<Control-o>", lambda _e: self._browse_source_files())
         self.root.bind("<Control-O>", lambda _e: self._browse_source_dir())
         self.root.bind("<Control-comma>", lambda _e: self._open_namer_settings())
+        self.root.bind("<Control-l>", lambda _e: self._open_loudness_checker())
+        self.root.bind("<Control-L>", lambda _e: self._open_loudness_checker())
 
         ysb = ttk.Scrollbar(
             table_container, orient=tk.VERTICAL, command=self.tree.yview
@@ -1106,6 +1142,138 @@ class LectureConverterApp:
         self.log_text.grid(row=0, column=0, sticky="nsew")
         log_ysb.grid(row=0, column=1, sticky="ns")
         log_xsb.grid(row=1, column=0, sticky="ew")
+
+    def _attach_tooltips(self) -> None:
+        """Attach inline help to the controls that still lack a tooltip."""
+        hints: tuple[tuple[object, str], ...] = (
+            (
+                self.src_entry,
+                "Path to a single audio file, a file list, or a folder of WAVs. "
+                "You can also drag files onto the window.",
+            ),
+            (self.src_browse_file_btn, "Choose one audio file to convert."),
+            (self.src_browse_files_btn, "Choose several audio files to convert."),
+            (self.src_browse_dir_btn, "Choose a folder and scan it for WAV files."),
+            (
+                self.simple_browse_btn,
+                "Choose a file, files, or folder. Drag-and-drop also works.",
+            ),
+            (self.scan_btn, "Rescan the current source and refresh the index."),
+            (
+                self.deep_scan_btn,
+                "Recompute SHA-256 checksums for every indexed file (slower).",
+            ),
+            (self.open_logs_btn, "Open the folder that contains the log files."),
+            (
+                self.out_entry,
+                "Destination folder. Leave empty to write MP3/FLAC next to the source.",
+            ),
+            (self.out_browse_btn, "Choose the destination folder."),
+            (self.out_clear_btn, "Clear the output path and write next to the source."),
+            (
+                self.preset_combo,
+                "Ready-made encoder settings. Start here; change the details only if needed.",
+            ),
+            (
+                self.format_combo,
+                "Output audio format. MP3 is the default for lectures.",
+            ),
+            (
+                self.quality_combo,
+                "Encoder quality/size trade-off. 4 is a good speech default.",
+            ),
+            (
+                self.channels_combo,
+                "Stereo, mono, or a single channel. Mono is smaller for one speaker.",
+            ),
+            (
+                self.sample_rate_combo,
+                "Audio sample rate. Use Preserve unless the recorder needs resampling.",
+            ),
+            (
+                self.left_only_chk,
+                "Keep only the left input channel and copy it to both outputs.",
+            ),
+            (
+                self.af_entry,
+                "Optional FFmpeg audio filter, e.g. speech cleanup or dynamics.",
+            ),
+            (
+                self.embed_meta_chk,
+                "Write speaker, series, term, track and other tags into the MP3.",
+            ),
+            (
+                self.active_set_combo,
+                "Album/set template used for tags. Choose Template for manual values.",
+            ),
+            (
+                self.auto_track_chk,
+                "Number tracks automatically as 1/N inside the album/set.",
+            ),
+            (self.edit_tags_btn, "Edit tags and album-set templates before converting."),
+            (
+                self.transcribe_chk,
+                "Run speech-to-text after each conversion (slow, needs faster-whisper).",
+            ),
+            (
+                self.transcribe_cfg_btn,
+                "Choose the transcription model, language and memory limits.",
+            ),
+            (
+                self.naming_pattern_entry,
+                "Custom output name. # is the number and {name} is the source name.",
+            ),
+            (self.naming_start_spin, "First number used in the custom name."),
+            (self.naming_step_spin, "Increment between consecutive custom names."),
+            (self.naming_digits_spin, "Zero-pad width, e.g. 3 gives 001, 002, 003."),
+            (
+                self.naming_preview_entry,
+                "Preview of the current custom naming pattern.",
+            ),
+            (
+                self.open_output_btn,
+                "Open the folder that received the most recent conversion.",
+            ),
+            (
+                self.show_popup_chk,
+                "Show a completion dialog with counts after each conversion job.",
+            ),
+            (
+                self.search_entry,
+                "Filter the index by path, status, notes or metadata (Ctrl+F).",
+            ),
+            (
+                self.current_folder_chk,
+                "Show only index rows that belong to the current source folder.",
+            ),
+            (self.clear_db_btn, "Remove every record from the SQLite index (asks first)."),
+            (
+                self.clean_missing_btn,
+                "Remove index rows whose files no longer exist or were moved.",
+            ),
+            (
+                self.log_text,
+                "Application log. Errors and the reason for each skip/failure appear here.",
+            ),
+        )
+        for widget, text in hints:
+            add_tooltip(widget, text)  # type: ignore[arg-type]
+
+        add_tree_heading_tooltips(
+            self.tree,
+            {
+                "rel_key": "Source file path relative to the source folder.",
+                "status": "Index status: converted, skipped, pending, failed, missing or moved.",
+                "file_state": "Integrity state, including checksum changes and cloud-only files.",
+                "wav_checksum": "SHA-256 of the source; detects files that changed on disk.",
+                "wav_size": "Source file size.",
+                "mp3_size": "Converted output file size.",
+                "preset_name": "Encoder preset/profile used for this file.",
+                "meta_summary": "Album, term and speaker summary read from the tags.",
+                "updated_at": "When this index record was last updated.",
+                "notes": "Notes or the last error. Double-click the row for full details.",
+            },
+        )
 
     def _build_tree_context_menu(self) -> None:
         self.tree_menu = tk.Menu(self.root, tearoff=0)
@@ -1318,7 +1486,7 @@ class LectureConverterApp:
             self.simple_info_label.pack_forget()
             self.preset_row.pack(fill=tk.X, before=self.action_row)
             self.desc_row.pack(fill=tk.X, pady=(4, 0), before=self.action_row)
-            self.out_row.pack(fill=tk.X, pady=(8, 0))
+            self.out_row.pack(fill=tk.X, pady=(8, 0), before=self.cloud_row)
             self.adv_enc_frame.pack(fill=tk.X)
             self.adv_paned.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
             self.start_btn.configure(text="Start Conversion")
@@ -1509,6 +1677,49 @@ class LectureConverterApp:
     def _open_user_manual(self) -> None:
         ManualDialog(self.root)
 
+    def _open_loudness_checker(self) -> None:
+        paths = self._audio_checker_paths()
+        try:
+            target = float(self.settings.get("loudness_target_lufs", -16.0))
+        except (TypeError, ValueError):
+            target = -16.0
+        try:
+            tolerance = float(self.settings.get("loudness_tolerance_lu", 3.0))
+        except (TypeError, ValueError):
+            tolerance = 3.0
+        LoudnessDialog(
+            self.root,
+            paths,
+            find_ffmpeg_executable() or "ffmpeg",
+            target_lufs=target,
+            tolerance_lu=tolerance,
+            logger=self.logger,
+        )
+
+    def _audio_checker_paths(self) -> list[Path]:
+        selected = [
+            Path(str(self._row_cache[iid].get("wav_path")))
+            for iid in self.tree.selection()
+            if iid in self._row_cache and self._row_cache[iid].get("wav_path")
+        ]
+        if selected:
+            return selected
+        mode = self.target_mode_var.get()
+        if mode == "files":
+            return list(self.selected_wav_files)
+        raw = self.source_path_var.get().strip()
+        if not raw:
+            return []
+        path = Path(raw)
+        try:
+            if path.is_file():
+                return [path]
+            if path.is_dir():
+                return find_source_files(path, self.logger)
+        except OSError:
+            return []
+        return []
+
     def _open_manual_html(self) -> None:
         open_manual_in_browser()
 
@@ -1545,6 +1756,7 @@ class LectureConverterApp:
             "Delete       Remove selected index rows\n"
             "Ctrl+O       Choose source files\n"
             "Ctrl+Shift+O Choose source folder\n"
+            "Ctrl+L       Audio Content Checker\n"
             "Ctrl+,       Auto Namer settings",
             parent=self.root,
         )
@@ -2253,6 +2465,12 @@ class LectureConverterApp:
             ),
             "metadata_track_start": self.metadata_track_start,
             "metadata_title_from_filename": self.metadata_title_from_filename,
+            "loudness_target_lufs": float(
+                self.settings.get("loudness_target_lufs", -16.0)
+            ),
+            "loudness_tolerance_lu": float(
+                self.settings.get("loudness_tolerance_lu", 3.0)
+            ),
             "transcription_enabled": bool(self.transcribe_enabled_var.get()),
             "transcription_backend": self.transcription_opts.backend,
             "transcription_model": self.transcription_opts.model_name,
@@ -2279,8 +2497,8 @@ class LectureConverterApp:
             "namer_testimony_public_days": self.settings.get(
                 "namer_testimony_public_days", 30
             ),
-            "namer_min_keep_bytes": self.settings.get(
-                "namer_min_keep_bytes", DEFAULT_NAMER_MIN_KEEP_BYTES
+            "namer_min_keep_seconds": self.settings.get(
+                "namer_min_keep_seconds", DEFAULT_NAMER_MIN_KEEP_SECONDS
             ),
             "namer_close_on_source_disconnect": bool(
                 self.settings.get("namer_close_on_source_disconnect", True)
@@ -2486,6 +2704,12 @@ class LectureConverterApp:
         notes = str(r.get("notes") or "")
         err = str(r.get("last_error") or "")
         display_note = notes or (err.splitlines()[0] if err else "")
+        edit_note = self._edit_notes_by_path.get(str(r.get("wav_path") or ""))
+        if edit_note is not None:
+            edit_flag = "✎ Needs editing"
+            if edit_note.strip():
+                edit_flag += f": {edit_note.strip()}"
+            display_note = f"{display_note} | {edit_flag}" if display_note else edit_flag
         avail = str(r.get("availability") or "local")
         checksum_disp = format_checksum_short(str(r.get("wav_checksum") or ""), avail)
         preset_disp = str(r.get("preset_name") or r.get("encode_profile") or "-")
@@ -2636,6 +2860,11 @@ class LectureConverterApp:
         for row_id in children:
             self.tree.delete(row_id)
 
+        try:
+            self._edit_notes_by_path = self.db.namer_edit_map_by_path()
+        except Exception:
+            self.logger.exception("Could not load the needs-editing queue")
+            self._edit_notes_by_path = {}
         rows = [
             r for r in self.db.list_records() if self._row_matches_active_filter(r)
         ]
@@ -3078,9 +3307,7 @@ class LectureConverterApp:
             return
 
         cloud_targets = [p for p in target_paths if is_cloud_only_path(p)]
-        allow_cloud = (
-            self.allow_cloud_var.get() if self.advanced_mode_var.get() else False
-        )
+        allow_cloud = self.allow_cloud_var.get()
         if cloud_targets and not allow_cloud:
             if not messagebox.askyesno(
                 "OneDrive Cloud-Only File(s)",
@@ -3241,7 +3468,9 @@ class LectureConverterApp:
                 audio_filter=basic.audio_filter,
                 force=(False if force_override is None else force_override),
                 allow_cloud_download=(
-                    False if allow_cloud_override is None else allow_cloud_override
+                    self.allow_cloud_var.get()
+                    if allow_cloud_override is None
+                    else allow_cloud_override
                 ),
                 left_channel_only=False,
                 workers=DEFAULT_WORKERS,
@@ -3404,11 +3633,9 @@ class LectureConverterApp:
             return
         source_path, output_path, target_files = validated
 
-        # Bug Fix #1: Gate allow_cloud_var on advanced_mode_var so Simple Mode
-        # always prompts before downloading OneDrive cloud-only files.
-        allow_cloud_enabled = (
-            self.allow_cloud_var.get() if self.advanced_mode_var.get() else False
-        )
+        # The cloud-only checkbox is available in both modes, so honour it
+        # directly; if it is off the user is prompted below.
+        allow_cloud_enabled = self.allow_cloud_var.get()
         allow_cloud_override: bool | None = None
         if target_files is not None and not allow_cloud_enabled:
             cloud_files = [p for p in target_files if is_cloud_only_path(p)]

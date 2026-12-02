@@ -33,6 +33,7 @@ class TestGuiSmoke(unittest.TestCase):
         # Importing tkinter and building classes is safe without a display;
         # only instantiating Tk() needs one.
         import chapelsound.gui.app  # noqa: F401
+        import chapelsound.gui.loudness_dialog  # noqa: F401
         import chapelsound.gui.namer_inspection  # noqa: F401
         import chapelsound.gui.series_manager  # noqa: F401
         import chapelsound.namer.series  # noqa: F401
@@ -42,6 +43,7 @@ class TestGuiSmoke(unittest.TestCase):
             "## MP3 + FLAC dual output",
             "## Testimony retention",
             "## Multiple series in one week",
+            "## Audio Content Checker",
             "## Keyboard shortcuts",
         ):
             self.assertIn(heading, USER_MANUAL_MARKDOWN)
@@ -68,6 +70,15 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertIn(
             "Unhandled Tkinter callback exception",
             str(logger.error.call_args.args[0]),
+        )
+
+    def test_committed_html_manual_matches_app(self) -> None:
+        docs = PACKAGE_ROOT.parent.parent / "docs" / "user_manual.html"
+        self.assertTrue(docs.is_file(), f"missing {docs}")
+        self.assertEqual(
+            docs.read_text(encoding="utf-8"),
+            markdown_to_html(USER_MANUAL_MARKDOWN),
+            "docs/user_manual.html is out of sync with help_content.py",
         )
 
     def test_markdown_to_html_renders_structure(self) -> None:

@@ -10,13 +10,16 @@ import unittest
 from chapelsound.db import LectureIndexDB
 from chapelsound.models import NamerSeries
 from chapelsound.namer.models import NamerConfig, ParsedFilename
+from chapelsound.autotag import metadata_from_planned_file
 from chapelsound.namer.planner import (
     ExistingRecordingsIndex,
+    apply_edited_lecture_name,
     classify_recording,
     determine_hour,
     determine_series,
     determine_series_index,
     find_duplicate_targets,
+    make_source_key_from_stat,
     plan_batch,
     regenerate_batch_paths,
 )
@@ -193,7 +196,7 @@ class TestNamerPlanner(unittest.TestCase):
                 recordings_dir=rec,
                 testimony_dir=pub_t,
                 testimony_archive_dir=arch_t,
-                min_keep_bytes=0,
+                min_keep_seconds=0,
             )
             rows, avail_series, idx = plan_batch(
                 cfg,
@@ -231,6 +234,12 @@ class TestNamerPlanner(unittest.TestCase):
             dups = find_duplicate_targets(rows, cfg)
             self.assertEqual(len(dups), 2)
 
+            # A row parked for manual editing is skipped, so its target does
+            # not collide with the row that will actually be written.
+            by_name[f2.name].needs_editing = True
+            self.assertEqual(find_duplicate_targets(rows, cfg), set())
+            by_name[f2.name].needs_editing = False
+
             # Regenerating cross-week updates path cleanly
             by_name[f1.name].cross_week = True
             regenerate_batch_paths(
@@ -255,7 +264,7 @@ class TestNamerPlanner(unittest.TestCase):
                 recordings_dir=rec,
                 testimony_dir=root / "public",
                 testimony_archive_dir=root / "archive",
-                min_keep_bytes=0,
+                min_keep_seconds=0,
             )
             rows, available, _idx = plan_batch(
                 cfg,
@@ -270,34 +279,46 @@ class TestNamerPlanner(unittest.TestCase):
             self.assertIn("Series A", available)
             self.assertIn("Series B", available)
 
-    def test_small_recordings_auto_marked_delete(self) -> None:
+    def test_short_recordings_auto_marked_delete(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             src = root / "src"
             rec = root / "rec"
             src.mkdir()
-            small = src / "REC20260105_093000.wav"
-            small.write_bytes(b"x" * 50)
-            large = src / "REC20260105_103000.wav"
-            large.write_bytes(b"x" * 200)
+            short = src / "REC20260105_093000.wav"
+            short.write_bytes(b"x" * 500_000)
+            long = src / "REC20260105_103000.wav"
+            long.write_bytes(b"x" * 50)
+            unknown = src / "REC20260105_113000.wav"
+            unknown.write_bytes(b"x" * 50)
+            durations = {
+                short: 45.0,
+                long: 2400.0,
+                unknown: None,
+            }
 
             cfg = NamerConfig(
                 source_dir=src,
                 recordings_dir=rec,
                 testimony_dir=root / "public",
                 testimony_archive_dir=root / "archive",
-                min_keep_bytes=100,
+                min_keep_seconds=60,
             )
             rows, _available, _idx = plan_batch(
-                cfg, duration_provider=lambda _p: 2400.0
+                cfg, duration_provider=lambda p: durations[p]
             )
             by_name = {r.old_name: r for r in rows}
 
-            self.assertEqual(by_name[small.name].rec_type, "D")
-            self.assertTrue(by_name[small.name].delete_unused)
-            self.assertIn("Auto-marked DELETE", by_name[small.name].status_note)
-            self.assertEqual(by_name[large.name].rec_type, "L")
-            self.assertFalse(by_name[large.name].delete_unused)
+            # Duration, not size, decides: a large-but-short file is deleted and
+            # a tiny-but-long file is kept.
+            self.assertEqual(by_name[short.name].rec_type, "D")
+            self.assertTrue(by_name[short.name].delete_unused)
+            self.assertIn("Auto-marked DELETE", by_name[short.name].status_note)
+            self.assertIn("60 s", by_name[short.name].status_note)
+            self.assertEqual(by_name[long.name].rec_type, "L")
+            self.assertFalse(by_name[long.name].delete_unused)
+            # Unknown duration must never be guessed from the file size.
+            self.assertNotEqual(by_name[unknown.name].rec_type, "D")
 
     def test_plan_batch_prefers_sqlite_series_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -317,7 +338,7 @@ class TestNamerPlanner(unittest.TestCase):
                 recordings_dir=rec,
                 testimony_dir=root / "public",
                 testimony_archive_dir=root / "archive",
-                min_keep_bytes=0,
+                min_keep_seconds=0,
             )
             rows, available, _idx = plan_batch(
                 cfg,
@@ -326,3 +347,158 @@ class TestNamerPlanner(unittest.TestCase):
             )
             self.assertEqual(rows[0].series, "DB Series")
             self.assertIn("DB Series", available)
+
+    def test_edited_lecture_number_renumbers_following_and_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            src.mkdir()
+            names = (
+                "REC20260105_093000.wav",
+                "REC20260105_103500.wav",
+                "REC20260105_111500.wav",
+            )
+            for name in names:
+                (src / name).write_bytes(b"wav")
+
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=rec,
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+                min_keep_seconds=0,
+            )
+            rows, _available, _idx = plan_batch(
+                cfg, duration_provider=lambda _p: 2400.0, sep="\\"
+            )
+            rows.sort(key=lambda r: r.recorded_at)
+            self.assertEqual([r.series_index for r in rows], [1, 2, 3])
+
+            first = rows[0]
+            edited = first.generated_rel_path.replace("_01", "_05", 1)
+            self.assertIn("_05", edited)
+            changed = apply_edited_lecture_name(rows, first, edited, sep="\\")
+            self.assertTrue(changed)
+
+            self.assertEqual(first.series_index, 5)
+            self.assertEqual([r.series_index for r in rows], [5, 6, 7])
+            self.assertTrue(rows[1].generated_rel_path.endswith("_06.wav"))
+            self.assertTrue(rows[2].generated_rel_path.endswith("_07.wav"))
+
+            # Tags are built from the row, so the edited number reaches the file.
+            meta = metadata_from_planned_file(first)
+            self.assertEqual(meta.track_number, "05")
+
+    def test_needs_editing_queue_is_loaded_from_sqlite(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            src.mkdir()
+            wav = src / "REC20260105_093000.wav"
+            wav.write_bytes(b"wav")
+            st = wav.stat()
+            key = make_source_key_from_stat(wav.name, st.st_size, st.st_mtime_ns)
+            db = LectureIndexDB(
+                root / "idx.sqlite", make_test_logger(), journal_mode="DELETE"
+            )
+            db.upsert_namer_edit(key, str(wav), "join with the next part")
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=root / "rec",
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+                min_keep_seconds=0,
+            )
+            rows, _available, _idx = plan_batch(
+                cfg,
+                duration_provider=lambda _p: 2400.0,
+                db=db,
+            )
+            self.assertTrue(rows[0].needs_editing)
+            self.assertEqual(rows[0].edit_note, "join with the next part")
+            self.assertIn("Marked for editing", rows[0].status_note)
+
+    def test_edited_lecture_number_ignores_invalid_and_non_lecture_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            src.mkdir()
+            (src / "REC20260105_093000.wav").write_bytes(b"wav")
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=root / "rec",
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+                min_keep_seconds=0,
+            )
+            rows, _available, _idx = plan_batch(
+                cfg, duration_provider=lambda _p: 2400.0, sep="\\"
+            )
+            row = rows[0]
+            original_index = row.series_index
+            self.assertFalse(
+                apply_edited_lecture_name(rows, row, "not-a-lecture.wav", sep="\\")
+            )
+            self.assertEqual(row.series_index, original_index)
+
+            row.rec_type = "T"
+            self.assertFalse(
+                apply_edited_lecture_name(
+                    rows, row, row.generated_rel_path.replace("_01", "_09"), sep="\\"
+                )
+            )
+
+    def test_edited_lecture_number_does_not_cross_week_folders(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            src.mkdir()
+            for name in ("REC20260105_093000.wav", "REC20260112_093000.wav"):
+                (src / name).write_bytes(b"wav")
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=root / "rec",
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+                min_keep_seconds=0,
+            )
+            rows, _available, _idx = plan_batch(
+                cfg, duration_provider=lambda _p: 2400.0, sep="\\"
+            )
+            rows.sort(key=lambda r: r.recorded_at)
+            self.assertNotEqual(
+                rows[0].generated_rel_path.rpartition("\\")[0],
+                rows[1].generated_rel_path.rpartition("\\")[0],
+            )
+            first = rows[0]
+            edited = first.generated_rel_path.replace("_01", "_05", 1)
+            self.assertTrue(apply_edited_lecture_name(rows, first, edited, sep="\\"))
+            self.assertEqual(first.series_index, 5)
+            # A different week folder keeps its own numbering.
+            self.assertEqual(rows[1].series_index, 1)
+
+    def test_edited_description_updates_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            rec = root / "rec"
+            src.mkdir()
+            (src / "REC20260105_093000.wav").write_bytes(b"wav")
+            cfg = NamerConfig(
+                source_dir=src,
+                recordings_dir=rec,
+                testimony_dir=root / "public",
+                testimony_archive_dir=root / "archive",
+                min_keep_seconds=0,
+            )
+            rows, _available, _idx = plan_batch(
+                cfg, duration_provider=lambda _p: 2400.0, sep="\\"
+            )
+            row = rows[0]
+            edited = row.generated_rel_path.replace(".wav", "_GraceAndTruth.wav")
+            self.assertTrue(
+                apply_edited_lecture_name(rows, row, edited, sep="\\")
+            )
+            self.assertEqual(row.description, "GraceAndTruth")
+            self.assertEqual(metadata_from_planned_file(row).title, "GraceAndTruth")

@@ -54,13 +54,12 @@ class LibraryTabMixin:
 
         header = ttk.Frame(parent)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        ttk.Label(header, text="Library", style="Title.TLabel").pack(
+        ttk.Label(header, text="Library").pack(
             side=tk.LEFT
         )
         ttk.Label(
             header,
             text="Every audio file the app has seen, with its conversion status.",
-            style="Hint.TLabel",
         ).pack(side=tk.LEFT, padx=(12, 0))
         self.scan_btn = ttk.Button(
             header,
@@ -185,7 +184,6 @@ class LibraryTabMixin:
         self.empty_label = ttk.Label(
             table_container,
             text="No matching files. Try Reset filters or scan a source folder.",
-            style="Hint.TLabel",
         )
 
         self._build_tree_context_menu()
@@ -669,7 +667,7 @@ class LibraryTabMixin:
         self._open_metadata_editor(initial_files=files)
 
     def _ctx_transcribe_selected(self) -> None:
-        if self.worker_thread and self.worker_thread.is_alive():
+        if (self.worker_thread and self.worker_thread.is_alive()) or self.jobs.is_busy():
             return
         records = self._get_selected_records()
         targets: list[Path] = []
@@ -684,12 +682,20 @@ class LibraryTabMixin:
             return
 
         def _start(opts: TranscriptionOptions) -> None:
+            token = self.jobs.begin_job(
+                "manual_conversion",
+                "Transcribing selected files…",
+                total=len(targets),
+                on_cancel=self.cancel_job,
+            )
+            if token is None:
+                return
+            self._active_job_token = token
             self.transcription_opts = opts
             self._persist_settings()
             self.cancel_event.clear()
             self._job_started_at = time.monotonic()
-            self.progress_bar.stop()
-            self.progress_bar.configure(mode="determinate", value=0)
+            self._set_progress(stop=True, determinate=True, value=0)
             self.progress_percent_var.set("0%")
             self.progress_eta_var.set("")
             self._set_busy(True, "Starting sequential transcription...")
@@ -834,7 +840,7 @@ class LibraryTabMixin:
             self.current_file_var.set(f"Renamed {renamed_count} MP3 file(s)")
 
     def _ctx_refresh_selected(self, deep_verify: bool) -> None:
-        if self.worker_thread and self.worker_thread.is_alive():
+        if (self.worker_thread and self.worker_thread.is_alive()) or self.jobs.is_busy():
             return
         records = self._get_selected_records()
         if not records:
@@ -856,19 +862,26 @@ class LibraryTabMixin:
         raw_out = self.output_dir_var.get().strip()
         output_path = normalize_path(raw_out)
 
+        label = "Verifying checksums..." if deep_verify else "Refreshing selected rows..."
+        token = self.jobs.begin_job(
+            "checksum" if deep_verify else "scan",
+            label,
+            total=len(paths),
+            on_cancel=self.cancel_job,
+        )
+        if token is None:
+            return
+        self._active_job_token = token
+
         options = self._build_options(base_dir, output_path)
         self.cancel_event.clear()
         self._job_started_at = time.monotonic()
-        self.progress_bar.stop()
-        self.progress_bar.configure(mode="determinate", value=0)
+        self._set_progress(stop=True, determinate=True, value=0)
         self.progress_percent_var.set("0%")
         self.progress_eta_var.set("")
         self._last_output_dir = output_path or base_dir
-        self.open_output_btn.configure(state=tk.DISABLED)
-        self._set_busy(
-            True,
-            "Verifying checksums..." if deep_verify else "Refreshing selected rows...",
-        )
+        self._set_open_output_enabled(False)
+        self._set_busy(True, label)
         self.worker_thread = threading.Thread(
             target=scan_wav_files_into_index,
             args=(
@@ -885,13 +898,11 @@ class LibraryTabMixin:
         self.worker_thread.start()
 
     def _ctx_convert_selected(self, force: bool) -> None:
-        if self.worker_thread and self.worker_thread.is_alive():
-            return
-        ffmpeg_exe = find_ffmpeg_executable()
-        if not ffmpeg_exe:
-            messagebox.showerror(
-                "ffmpeg Not Found",
-                "Could not find ffmpeg in PATH or the application's bin folder.",
+        if (self.worker_thread and self.worker_thread.is_alive()) or self.jobs.is_busy():
+            messagebox.showinfo(
+                "Job In Progress",
+                f"Please wait for the active job ({self.jobs.active_label}) to finish.",
+                parent=self.root,
             )
             return
 
@@ -899,10 +910,11 @@ class LibraryTabMixin:
         if not records:
             return
 
-        existing_records = [
-            r for r in records if Path(str(r["wav_path"])).exists()
+        target_paths = [
+            Path(str(r["wav_path"]))
+            for r in records
+            if Path(str(r["wav_path"])).exists()
         ]
-        target_paths = [Path(str(r["wav_path"])) for r in existing_records]
         if not target_paths:
             messagebox.showwarning(
                 "Files Not Found",
@@ -910,67 +922,8 @@ class LibraryTabMixin:
             )
             return
 
-        cloud_targets = [p for p in target_paths if is_cloud_only_path(p)]
-        allow_cloud = self.allow_cloud_var.get()
-        if cloud_targets and not allow_cloud:
-            if not messagebox.askyesno(
-                "OneDrive Cloud-Only File(s)",
-                f"{len(cloud_targets)} selected file(s) are cloud-only on OneDrive.\n"
-                "Converting them will trigger OneDrive to download their audio data.\n\n"
-                "Proceed and download?",
-            ):
-                return
-            allow_cloud = True
-
-        src_root = self._active_source_root()
-        if src_root is None or not src_root.exists():
-            src_root = common_source_root(target_paths) or target_paths[0].parent
-
-        raw_out = self.output_dir_var.get().strip()
-        output_path = normalize_path(raw_out)
-        if output_path is not None:
-            try:
-                output_path.mkdir(parents=True, exist_ok=True)
-            except OSError as exc:
-                messagebox.showerror("Invalid Output Folder", str(exc))
-                return
-
-        # Bug Fix #8: preserve indexed numbered mp3_path when re-converting
-        # selected rows from a custom-pattern batch.
-        target_dests: dict[Path, Path] | None = None
-        if self.naming_mode_var.get() == "custom":
-            target_dests = {
-                Path(str(r["wav_path"])).resolve(): Path(str(r["mp3_path"]))
-                for r in existing_records
-                if str(r.get("mp3_path") or "").strip()
-            }
-
-        if (
-            self.delete_wav_var.get()
-            and self.confirm_delete_var.get()
-            and not messagebox.askyesno(
-                "Delete Original Files?",
-                f"This will permanently delete {len(target_paths)} original "
-                "file(s) after the outputs are verified.\n\n"
-                "This cannot be undone. Start converting?",
-                parent=self.root,
-            )
-        ):
-            return
-
         self._persist_settings()
-        options = self._build_options(
-            src_root,
-            output_path,
-            ffmpeg_exe=ffmpeg_exe,
-            force_override=force,
-            allow_cloud_override=allow_cloud,
-        )
-        self._launch_conversion_thread(
-            options,
-            target_files=target_paths,
-            target_destinations=target_dests,
-        )
+        self._manual_conversion_for_paths(target_paths, force=force)
 
     def _build_tree_context_menu(self) -> None:
         self.tree_menu = tk.Menu(self.root, tearoff=0)
@@ -1046,35 +999,3 @@ class LibraryTabMixin:
             command=self._ctx_remove_selected,
         )
 
-    def _configure_tree_tags(self) -> None:
-        is_dark = self.theme_var.get().lower() == "dark"
-        if not is_dark:
-            try:
-                bg = ttk.Style().lookup("Treeview", "background")
-                if bg:
-                    r, g, b = self.root.winfo_rgb(bg)
-                    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 65535.0
-                    is_dark = luminance < 0.5
-            except (tk.TclError, ValueError):
-                is_dark = False
-
-        if is_dark:
-            self.tree.tag_configure("converted", foreground="#7ee787")
-            self.tree.tag_configure("failed", foreground="#ff7b72")
-            self.tree.tag_configure("skipped", foreground="#8b949e")
-            self.tree.tag_configure("pending", foreground="#d29922")
-            self.tree.tag_configure("cloud_only", foreground="#79c0ff")
-            self.tree.tag_configure("altered", foreground="#ffa657")
-            self.tree.tag_configure("renamed", foreground="#d2a8ff")
-            self.tree.tag_configure("missing", foreground="#ff7b72")
-            self.tree.tag_configure("moved", foreground="#8b949e")
-        else:
-            self.tree.tag_configure("converted", foreground="#1b6e1b")
-            self.tree.tag_configure("failed", foreground="#b00020")
-            self.tree.tag_configure("skipped", foreground="#5c636a")
-            self.tree.tag_configure("pending", foreground="#9a6700")
-            self.tree.tag_configure("cloud_only", foreground="#0550ae")
-            self.tree.tag_configure("altered", foreground="#bc4c00")
-            self.tree.tag_configure("renamed", foreground="#6f42c1")
-            self.tree.tag_configure("missing", foreground="#b00020")
-            self.tree.tag_configure("moved", foreground="#6e7781")

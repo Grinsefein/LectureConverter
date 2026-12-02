@@ -756,9 +756,17 @@ def default_settings() -> dict[str, object]:
         "sort_reverse": False,
         "current_folder_only": False,
         "window_geometry": "1080x760",
-        "active_tab": "convert",
+        "active_tab": "recordings",
+        "nav_section": "recordings",
+        "log_dock_open": False,
+        "log_dock_height": 160,
+        "recordings_auto_scan": True,
+        "recordings_auto_refresh": True,
+        "recordings_auto_run": False,
+        "recordings_delete_sources": False,
+        "recordings_build_archive": True,
+        "manual_conversion_geometry": "",
         "advanced_panel_open": False,
-        "theme": "light",
         "show_sha256": False,
         "confirm_delete_wav": True,
         "show_preflight": True,
@@ -806,6 +814,17 @@ def default_settings() -> dict[str, object]:
         "namer_autoopen_on_drive_insert": False,
         "namer_archive_after_copy": True,
     }
+
+
+def _validated_nav_section(data: dict[str, object]) -> str:
+    valid = {"recordings", "library", "tools", "settings"}
+    saved = str(data.get("nav_section", "") or "")
+    if saved in valid:
+        return saved
+    legacy = str(data.get("active_tab", "") or "")
+    if legacy in {"library", "settings"}:
+        return legacy
+    return "recordings"
 
 
 def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, object]:
@@ -954,18 +973,30 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
                 )
             ),
             "active_tab": (
-                str(data.get("active_tab", "convert"))
-                if str(data.get("active_tab", "convert"))
-                in {"convert", "library", "log", "settings"}
-                else "convert"
+                str(data.get("active_tab", "recordings"))
+                if str(data.get("active_tab", "recordings"))
+                in {"convert", "recordings", "library", "log", "tools", "settings"}
+                else "recordings"
+            ),
+            "nav_section": _validated_nav_section(data),
+            "log_dock_open": bool(data.get("log_dock_open", False)),
+            "log_dock_height": _safe_int("log_dock_height", 160, 80, 600),
+            "recordings_auto_scan": bool(data.get("recordings_auto_scan", True)),
+            "recordings_auto_refresh": bool(
+                data.get("recordings_auto_refresh", True)
+            ),
+            "recordings_auto_run": bool(data.get("recordings_auto_run", False)),
+            "recordings_delete_sources": bool(
+                data.get("recordings_delete_sources", False)
+            ),
+            "recordings_build_archive": bool(
+                data.get("recordings_build_archive", True)
+            ),
+            "manual_conversion_geometry": str(
+                data.get("manual_conversion_geometry", "")
             ),
             "advanced_panel_open": bool(
                 data.get("advanced_panel_open", data.get("advanced_mode", False))
-            ),
-            "theme": (
-                str(data.get("theme", "light"))
-                if str(data.get("theme", "light")) in {"light", "dark"}
-                else "light"
             ),
             "show_sha256": bool(data.get("show_sha256", False)),
             "confirm_delete_wav": bool(data.get("confirm_delete_wav", True)),

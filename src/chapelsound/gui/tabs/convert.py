@@ -58,7 +58,6 @@ class ConvertTabMixin:
             parent,
             highlightthickness=0,
             borderwidth=0,
-            background=self.root.cget("background"),
         )
         self._main_vsb = ttk.Scrollbar(
             parent, orient=tk.VERTICAL, command=self._main_canvas.yview
@@ -78,15 +77,25 @@ class ConvertTabMixin:
         self._build_convert_content(self.main_frame)
         self._bind_main_mousewheel()
 
+    def _initialise_convert_controls(self) -> None:
+        """Refresh the converter widgets after they have been built."""
+        self._refresh_set_selector()
+        self._apply_mode_visibility(initial=True)
+        initial_format = self._current_format()
+        self.format_description_var.set(initial_format.description)
+        self._update_quality_controls()
+        self._update_workers_label()
+        self._update_ffmpeg_preview()
+        self._update_naming_preview()
+        self._update_preflight_summary()
+        self._update_start_button_state()
+
     def _build_convert_content(self, frame: ttk.Frame) -> None:
         header = ttk.Frame(frame)
         header.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(header, text="Convert audio", style="Title.TLabel").pack(
+        ttk.Label(header, text="Convert audio").pack(
             side=tk.LEFT
         )
-        ttk.Button(
-            header, text="Auto Namer…", command=self._open_namer_inspection
-        ).pack(side=tk.RIGHT)
         self.adv_chk = ttk.Checkbutton(
             header,
             text="Advanced settings",
@@ -165,7 +174,6 @@ class ConvertTabMixin:
         self.start_btn = ttk.Button(
             self.action_row,
             text="Start",
-            style="Accent.TButton",
             command=self.start_conversion,
         )
         self.start_btn.pack(side=tk.LEFT)
@@ -190,20 +198,17 @@ class ConvertTabMixin:
             safety_row,
             text="⚠ Delete original WAV files when done",
             variable=self.delete_wav_var,
-            style="Danger.TCheckbutton",
             command=self._on_delete_changed,
         )
         self.delete_wav_chk.pack(side=tk.LEFT)
         ttk.Label(
             safety_row,
             text="Only removes a source after its outputs verify.",
-            style="Hint.TLabel",
         ).pack(side=tk.LEFT, padx=(10, 0))
 
         ttk.Label(
             frame,
             textvariable=self.preflight_var,
-            style="Hint.TLabel",
             wraplength=760,
         ).pack(fill=tk.X, pady=(8, 0))
 
@@ -219,7 +224,6 @@ class ConvertTabMixin:
         self.progress_label = ttk.Label(
             self.prog_frame,
             textvariable=self.progress_line_var,
-            style="Progress.TLabel",
             anchor=tk.W,
         )
         self.progress_label.grid(row=1, column=0, sticky="w", pady=(8, 0))
@@ -236,7 +240,6 @@ class ConvertTabMixin:
         self.failure_label = ttk.Label(
             self.prog_frame,
             textvariable=self.failure_var,
-            style="Danger.TLabel",
         )
         self.failure_label.grid(row=2, column=1, sticky="w", padx=(12, 6))
         self.show_errors_btn = ttk.Button(
@@ -301,7 +304,7 @@ class ConvertTabMixin:
         self.preset_combo.bind("<<ComboboxSelected>>", self._on_preset_selected)
 
         ttk.Label(
-            preset_card, textvariable=self.preset_desc_var, style="Hint.TLabel"
+            preset_card, textvariable=self.preset_desc_var
         ).grid(
             row=1, column=0, columnspan=4, sticky="w", pady=(4, 8)
         )
@@ -321,7 +324,6 @@ class ConvertTabMixin:
         ttk.Label(
             preset_card,
             textvariable=self.format_description_var,
-            style="Hint.TLabel",
         ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 8))
 
         self.quality_label = ttk.Label(preset_card, text="Quality:")
@@ -449,7 +451,7 @@ class ConvertTabMixin:
         )
         self.af_entry.bind("<KeyRelease>", self._on_manual_encoding_change)
         ttk.Label(
-            archive_card, textvariable=self.ffmpeg_preview_var, style="Hint.TLabel"
+            archive_card, textvariable=self.ffmpeg_preview_var
         ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
         ttk.Button(
             archive_card,
@@ -607,7 +609,6 @@ class ConvertTabMixin:
         self.naming_note_label = ttk.Label(
             naming_card,
             textvariable=self.naming_note_var,
-            style="Danger.TLabel",
         )
         self.naming_note_label.grid(
             row=3, column=0, columnspan=2, sticky="w", pady=(4, 0)
@@ -646,16 +647,25 @@ class ConvertTabMixin:
         self._sync_main_window_size()
 
     def _sync_main_window_size(self) -> None:
-        width = max(1, self._main_canvas.winfo_width())
-        available_h = max(1, self._main_canvas.winfo_height())
-        needed_h = max(1, self.main_frame.winfo_reqheight())
-        height = max(available_h, needed_h)
-        if (width, height) != getattr(self, "_main_item_size", None):
-            self._main_item_size = (width, height)
-            self._main_canvas.itemconfigure(
-                self._main_window_id, width=width, height=height
-            )
-        self._main_canvas.configure(scrollregion=(0, 0, width, height))
+        canvas = getattr(self, "_main_canvas", None)
+        main_frame = getattr(self, "main_frame", None)
+        if canvas is None or main_frame is None:
+            return
+        try:
+            if not canvas.winfo_exists() or not main_frame.winfo_exists():
+                return
+            width = max(1, canvas.winfo_width())
+            available_h = max(1, canvas.winfo_height())
+            needed_h = max(1, main_frame.winfo_reqheight())
+            height = max(available_h, needed_h)
+            if (width, height) != getattr(self, "_main_item_size", None):
+                self._main_item_size = (width, height)
+                canvas.itemconfigure(
+                    self._main_window_id, width=width, height=height
+                )
+            canvas.configure(scrollregion=(0, 0, width, height))
+        except tk.TclError:
+            return
 
     def _update_main_scrollbar(self) -> None:
         # The scrollbar is always present in the tab layout.
@@ -1339,7 +1349,7 @@ class ConvertTabMixin:
 
     def _update_progress_display(self, fraction: float) -> None:
         fraction = max(0.0, min(1.0, fraction))
-        self.progress_bar.configure(value=fraction * 100)
+        self._set_progress(value=fraction * 100)
         self.progress_percent_var.set(f"{round(fraction * 100)}%")
         self.progress_eta_var.set(self._format_eta(fraction))
 
@@ -1371,7 +1381,7 @@ class ConvertTabMixin:
         self._progress_reset_after_id = None
         if self.is_busy:
             return
-        self.progress_bar.configure(value=0)
+        self._set_progress(value=0)
         self.progress_percent_var.set(
             "Stopped" if self.cancel_event.is_set() else "Done"
         )

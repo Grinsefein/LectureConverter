@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
-import os
 import tkinter as tk
 from tkinter import ttk
-
-from chapelsound.gui.theme import palette
 
 
 class LogTabMixin:
@@ -17,11 +13,10 @@ class LogTabMixin:
 
         header = ttk.Frame(parent)
         header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
-        ttk.Label(header, text="Log", style="Title.TLabel").pack(side=tk.LEFT)
+        ttk.Label(header, text="Log").pack(side=tk.LEFT)
         ttk.Label(
             header,
             text=f"Newest messages appear at the bottom ({self.paths.log_file.name}).",
-            style="Hint.TLabel",
         ).pack(side=tk.LEFT, padx=(12, 0))
         ttk.Button(
             header, text="Open logs folder", command=self._open_logs_dir
@@ -46,7 +41,7 @@ class LogTabMixin:
         container.columnconfigure(0, weight=1)
         container.rowconfigure(0, weight=1)
 
-        log_font = ("Consolas", 10) if os.name == "nt" else ("TkFixedFont", 10)
+        log_font = ("TkFixedFont", 10)
         self.log_text = tk.Text(
             container,
             wrap=tk.NONE,
@@ -65,19 +60,6 @@ class LogTabMixin:
         self.log_text.grid(row=0, column=0, sticky="nsew")
         ysb.grid(row=0, column=1, sticky="ns")
         xsb.grid(row=1, column=0, sticky="ew")
-        self._update_log_colors()
-
-    def _update_log_colors(self) -> None:
-        colors = palette(self.theme_var.get())
-        with contextlib.suppress(tk.TclError):
-            self.log_text.configure(
-                background=colors["text_bg"],
-                foreground=colors["text_fg"],
-                insertbackground=colors["text_fg"],
-            )
-            self.log_text.tag_configure("error", foreground=colors["failed"])
-            self.log_text.tag_configure("warning", foreground=colors["altered"])
-            self.log_text.tag_configure("hint", foreground=colors["hint"])
 
     def _open_logs_dir(self) -> None:
         log_dir = self.paths.log_file.parent

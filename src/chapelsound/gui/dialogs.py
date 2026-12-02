@@ -288,7 +288,7 @@ class NamingDialog(tk.Toplevel):
             body,
             text="The file extension is added automatically and never renamed.",
         ).pack(anchor=tk.W, pady=(6, 0))
-        ttk.Label(body, textvariable=naming_note_var, foreground="#b00020").pack(
+        ttk.Label(body, textvariable=naming_note_var).pack(
             anchor=tk.W
         )
 
@@ -441,7 +441,7 @@ class CompletionDialog(tk.Toplevel):
         body = ttk.Frame(self, padding=16)
         body.pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(body, text=title, font=("TkDefaultFont", 11, "bold")).pack(
+        ttk.Label(body, text=title).pack(
             anchor=tk.W
         )
         ttk.Label(body, text=message, wraplength=380).pack(anchor=tk.W, pady=(6, 0))
@@ -452,7 +452,6 @@ class CompletionDialog(tk.Toplevel):
                 body,
                 text=str(output_dir),
                 wraplength=380,
-                foreground="#555555",
             ).pack(anchor=tk.W, pady=(6, 0))
 
         buttons = ttk.Frame(body)
@@ -501,7 +500,7 @@ class PreflightDialog(tk.Toplevel):
         body.pack(fill=tk.BOTH, expand=True)
 
         ttk.Label(
-            body, text="Ready to convert", font=("TkDefaultFont", 12, "bold")
+            body, text="Ready to convert"
         ).pack(anchor=tk.W)
         ttk.Label(body, text=summary, wraplength=440).pack(
             anchor=tk.W, pady=(8, 0)
@@ -511,14 +510,13 @@ class PreflightDialog(tk.Toplevel):
                 body,
                 text=warning,
                 wraplength=440,
-                style="Danger.TLabel",
             ).pack(anchor=tk.W, pady=(8, 0))
 
         buttons = ttk.Frame(body)
         buttons.pack(fill=tk.X, pady=(16, 0))
         ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side=tk.RIGHT)
         ttk.Button(
-            buttons, text="Start", style="Accent.TButton", command=self._start
+            buttons, text="Start", command=self._start
         ).pack(side=tk.RIGHT, padx=(0, 8))
 
         self.protocol("WM_DELETE_WINDOW", self.destroy)
@@ -619,7 +617,6 @@ class TranscriptionDialog(tk.Toplevel):
                 "Low-RAM Mode: Transcription runs strictly sequentially (1 file at a time).\n"
                 "Recommended for ~4–6 GB RAM machines: whisper.cpp with 'tiny' (~300 MB) or 'base' (~450 MB)."
             ),
-            foreground="#444444",
             wraplength=580,
         ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
 

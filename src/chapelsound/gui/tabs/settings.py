@@ -2,15 +2,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import tkinter as tk
 from tkinter import ttk
 
-from chapelsound.gui.theme import (
-    apply_theme,
-    available_theme_names,
-    sv_ttk_available,
-)
 from chapelsound.gui.tooltip import add_tooltip
 
 
@@ -22,44 +16,13 @@ class SettingsTabMixin:
         appearance.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         appearance.columnconfigure(1, weight=1)
 
-        ttk.Label(appearance, text="Theme:").grid(
-            row=0, column=0, sticky="w", padx=(0, 10)
-        )
-        self.theme_combo = ttk.Combobox(
-            appearance,
-            textvariable=self.theme_var,
-            values=list(available_theme_names()),
-            state="readonly",
-            width=14,
-        )
-        self.theme_combo.grid(row=0, column=1, sticky="w")
-        self.theme_combo.bind("<<ComboboxSelected>>", self._on_theme_changed)
-        add_tooltip(
-            self.theme_combo,
-            "Switch between the built-in light look and sv-ttk dark mode.",
-        )
-
-        self.theme_hint_var = tk.StringVar(
-            value=""
-            if sv_ttk_available()
-            else "Install the optional 'theme' extra for dark mode: "
-            "pip install chapelsound[theme]"
-        )
-        if self.theme_hint_var.get():
-            ttk.Label(
-                appearance,
-                textvariable=self.theme_hint_var,
-                style="Hint.TLabel",
-                wraplength=560,
-            ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
-
         self.show_sha_chk = ttk.Checkbutton(
             appearance,
             text="Show SHA-256 column in the Library",
             variable=self.show_sha_var,
             command=self._on_show_sha_changed,
         )
-        self.show_sha_chk.grid(row=2, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        self.show_sha_chk.grid(row=0, column=0, columnspan=2, sticky="w")
         add_tooltip(
             self.show_sha_chk,
             "Show the technical SHA-256 checksum column. It is hidden by default.",
@@ -72,7 +35,7 @@ class SettingsTabMixin:
             command=self._persist_settings,
         )
         self.settings_show_popup_chk.grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=(4, 0)
+            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0)
         )
 
         self.settings_advanced_chk = ttk.Checkbutton(
@@ -82,7 +45,7 @@ class SettingsTabMixin:
             command=self._on_toggle_advanced_mode,
         )
         self.settings_advanced_chk.grid(
-            row=4, column=0, columnspan=2, sticky="w", pady=(4, 0)
+            row=2, column=0, columnspan=2, sticky="w", pady=(4, 0)
         )
 
         safety = ttk.LabelFrame(parent, text="Safety", padding=12)
@@ -148,55 +111,66 @@ class SettingsTabMixin:
             "<FocusOut>", lambda _e: self._on_background_interval_change()
         )
 
-        tools = ttk.LabelFrame(parent, text="Tools", padding=12)
-        tools.grid(row=3, column=0, sticky="ew")
-        tools.columnconfigure(3, weight=1)
+        recordings = ttk.LabelFrame(
+            parent, text="Recording workflow", padding=12
+        )
+        recordings.grid(row=3, column=0, sticky="ew", pady=(0, 10))
+        recordings.columnconfigure(0, weight=1)
 
+        summary = (
+            f"Source: {self.settings.get('namer_source_dir') or 'not configured'}\n"
+            f"Recordings: {self.settings.get('namer_recordings_dir') or 'not configured'}"
+        )
+        ttk.Label(recordings, text=summary, justify=tk.LEFT).grid(
+            row=0, column=0, sticky="w", pady=(0, 8)
+        )
         ttk.Button(
-            tools,
-            text="Auto Namer Settings…",
+            recordings,
+            text="Open recording settings…",
             command=self._open_namer_settings,
-        ).grid(row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 6))
-        ttk.Button(
-            tools,
-            text="Audio Content Checker…",
-            command=self._open_loudness_checker,
-        ).grid(row=0, column=1, sticky="w", padx=(0, 8), pady=(0, 6))
-        ttk.Button(
-            tools,
-            text="Open Logs Folder",
-            command=self._open_logs_dir,
-        ).grid(row=0, column=2, sticky="w", padx=(0, 8), pady=(0, 6))
-        ttk.Button(
-            tools,
-            text="Open Source Folder",
-            command=self._open_source_folder,
-        ).grid(row=1, column=0, sticky="w", padx=(0, 8))
-        ttk.Button(
-            tools,
-            text="User Manual",
-            command=self._open_user_manual,
-        ).grid(row=1, column=1, sticky="w", padx=(0, 8))
+        ).grid(row=1, column=0, sticky="w", pady=(0, 8))
 
-    def _apply_theme(self) -> None:
-        active = apply_theme(self.root, self.theme_var.get())
-        if active == "light" and self.theme_var.get() == "Dark":
-            self.theme_var.set("Light")
-        if hasattr(self, "_main_canvas"):
-            with contextlib.suppress(tk.TclError):
-                self._main_canvas.configure(
-                    background=self.root.cget("background")
-                )
-        if hasattr(self, "tree"):
-            self._configure_tree_tags()
-        if hasattr(self, "log_text"):
-            self._update_log_colors()
+        self.auto_scan_chk = ttk.Checkbutton(
+            recordings,
+            text="Scan the source automatically when it appears or the app starts",
+            variable=self.recordings_auto_scan_var,
+            command=self._persist_settings,
+        )
+        self.auto_scan_chk.grid(row=2, column=0, sticky="w")
 
-    def _on_theme_changed(self, _event: tk.Event | None = None) -> None:
-        self._apply_theme()
-        self._persist_settings()
+        self.auto_refresh_chk = ttk.Checkbutton(
+            recordings,
+            text="Refresh the plan when new files appear",
+            variable=self.recordings_auto_refresh_var,
+            command=self._persist_settings,
+        )
+        self.auto_refresh_chk.grid(row=3, column=0, sticky="w", pady=(4, 0))
+
+        self.auto_run_chk = ttk.Checkbutton(
+            recordings,
+            text="Run the pipeline automatically when the plan is clean (opt-in)",
+            variable=self.recordings_auto_run_var,
+            command=self._persist_settings,
+        )
+        self.auto_run_chk.grid(row=4, column=0, sticky="w", pady=(4, 0))
+        add_tooltip(
+            self.auto_run_chk,
+            "When enabled, a clean plan is copied and converted without another "
+            "click. Review the plan first; duplicates and blocked rows stop auto-run.",
+        )
+
+        logs = ttk.LabelFrame(parent, text="Logs and help", padding=12)
+        logs.grid(row=4, column=0, sticky="ew")
+        logs.columnconfigure(2, weight=1)
+        ttk.Button(
+            logs, text="Open logs folder", command=self._open_logs_dir
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ttk.Button(
+            logs, text="User manual", command=self._open_user_manual
+        ).grid(row=0, column=1, sticky="w", padx=(0, 8))
+        ttk.Button(
+            logs, text="Keyboard shortcuts", command=self._show_shortcuts
+        ).grid(row=0, column=2, sticky="w")
 
     def _set_settings_busy(self, busy: bool) -> None:
         state = tk.DISABLED if busy else "readonly"
-        if hasattr(self, "theme_combo"):
-            self.theme_combo.configure(state=state)

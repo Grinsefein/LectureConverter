@@ -236,7 +236,6 @@ class MetadataEditorDialog(tk.Toplevel):
         ttk.Label(
             right,
             textvariable=self.mode_banner_var,
-            font=("TkDefaultFont", 9, "bold"),
         ).pack(anchor=tk.W, pady=(0, 6))
 
         self.notebook = ttk.Notebook(right)
@@ -395,7 +394,7 @@ class MetadataEditorDialog(tk.Toplevel):
         ttk.Button(art_row, text="Clear", command=self._clear_cover_art).pack(
             side=tk.LEFT
         )
-        ttk.Label(tab, textvariable=self.cover_info_var, foreground="#555555").grid(
+        ttk.Label(tab, textvariable=self.cover_info_var).grid(
             row=5, column=2, sticky="w", pady=(0, 6)
         )
 

@@ -75,7 +75,6 @@ class LoudnessDialog(tk.Toplevel):
         ttk.Label(
             outer,
             text="Audio Content Checker",
-            font=("TkDefaultFont", 13, "bold"),
         ).pack(anchor=tk.W)
         ttk.Label(
             outer,
@@ -83,7 +82,6 @@ class LoudnessDialog(tk.Toplevel):
                 "Measures integrated loudness (LUFS), true peak, and dynamic range "
                 "with ffmpeg loudnorm. Files are only read, never changed."
             ),
-            foreground="#555555",
             wraplength=920,
         ).pack(anchor=tk.W, pady=(2, 8))
 
@@ -168,9 +166,6 @@ class LoudnessDialog(tk.Toplevel):
         xscroll.grid(row=1, column=0, sticky="ew")
         table_frame.rowconfigure(0, weight=1)
         table_frame.columnconfigure(0, weight=1)
-        self.tree.tag_configure("ok", foreground="#1b6b2e")
-        self.tree.tag_configure("warn", foreground="#a05000")
-        self.tree.tag_configure("error", foreground="#a00000")
 
         footer = ttk.Frame(outer)
         footer.pack(fill=tk.X, pady=(8, 0))

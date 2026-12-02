@@ -184,7 +184,6 @@ class ManualDialog(tk.Toplevel):
         ttk.Label(
             toolbar,
             text="User Manual — press Esc to close",
-            font=("TkDefaultFont", 11, "bold"),
         ).pack(side=tk.LEFT)
         ttk.Button(
             toolbar, text="Open in Browser", command=open_manual_in_browser
@@ -200,7 +199,6 @@ class ManualDialog(tk.Toplevel):
             yscrollcommand=scrollbar.set,
             padx=12,
             pady=10,
-            font=("TkDefaultFont", 10),
             relief=tk.FLAT,
         )
         viewer.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)

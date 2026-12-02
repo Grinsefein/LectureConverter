@@ -51,21 +51,22 @@ from chapelsound.fs_utils import (
     reveal_file_in_file_manager,
 )
 from chapelsound.gui.dialogs import PreflightDialog
+from chapelsound.gui.jobs import JobCoordinator, JobSnapshot
 from chapelsound.gui.loudness_dialog import LoudnessDialog
+from chapelsound.gui.manual_conversion import ManualConversionDialog
+from chapelsound.gui.recording_watcher import RecordingSourceWatcher
 from chapelsound.gui.manual import (
     ManualDialog,
     open_manual_in_browser,
     write_manual_markdown,
 )
-from chapelsound.gui.namer_inspection import (
-    NamerInspectionDialog,
-    NamerSettingsDialog,
-)
+from chapelsound.gui.namer_settings import NamerSettingsDialog
+from chapelsound.gui.screens import RecordingsScreenMixin, ToolsScreenMixin
+from chapelsound.gui.shell import LogDock, SidebarNav, StatusBar
 from chapelsound.gui.tabs.convert import ConvertTabMixin
 from chapelsound.gui.tabs.library import LibraryTabMixin
 from chapelsound.gui.tabs.log import LogTabMixin
 from chapelsound.gui.tabs.settings import SettingsTabMixin
-from chapelsound.gui.theme import available_theme_names
 from chapelsound.models import (
     AlbumSet,
     AudioMetadata,
@@ -82,6 +83,8 @@ class LectureConverterApp(
     LibraryTabMixin,
     LogTabMixin,
     SettingsTabMixin,
+    RecordingsScreenMixin,
+    ToolsScreenMixin,
 ):
     MODE_LABELS: ClassVar[dict[str, str]] = {
         "file": "One audio file",
@@ -142,6 +145,11 @@ class LectureConverterApp(
         self.cancel_event = threading.Event()
         self.worker_thread: threading.Thread | None = None
         self.is_busy = False
+        self.jobs = JobCoordinator()
+        self._active_job_token: int | None = None
+        self._hidden_log_warnings = 0
+        self._hidden_log_errors = 0
+        self._source_refresh_after_id: str | None = None
         self._background_queue: queue.Queue[tuple] = queue.Queue()
         self._background_thread: threading.Thread | None = None
         self._background_cancel_event = threading.Event()
@@ -157,8 +165,10 @@ class LectureConverterApp(
         self._namer_drive_after_id: str | None = None
         self._namer_startup_after_id: str | None = None
         self._preflight_after_id: str | None = None
-        self._namer_dialog: NamerInspectionDialog | None = None
+        self._namer_dialog = None
         self._namer_source_was_available: bool = self._is_namer_source_available()
+        self._auto_run_signature: tuple[str, ...] | None = None
+        self._source_watcher: RecordingSourceWatcher | None = None
         self._src_root_cache_key: tuple[str, str, tuple[str, ...]] | None = None
         self._src_root_cache: Path | None = None
         self._job_started_at: float | None = None
@@ -175,6 +185,10 @@ class LectureConverterApp(
             )
         )
         self._active_tab = str(self.settings.get("active_tab", "convert"))
+        self._nav_section = self._initial_nav_section()
+        self._log_dock_visible = bool(self.settings.get("log_dock_open", False))
+        self._manual_dialog: ManualConversionDialog | None = None
+        self.namer_workspace = None
         self._last_browse_dir = str(self.settings.get("last_browse_dir", ""))
         self._simple_geometry = str(
             self.settings.get("simple_geometry", "1080x760")
@@ -207,19 +221,26 @@ class LectureConverterApp(
         self.show_sha_var = tk.BooleanVar(
             value=bool(self.settings.get("show_sha256", False))
         )
-        self.theme_var = tk.StringVar(
-            value=(
-                "Dark"
-                if str(self.settings.get("theme", "light")).lower() == "dark"
-                and "Dark" in available_theme_names()
-                else "Light"
-            )
-        )
         self.confirm_delete_var = tk.BooleanVar(
             value=bool(self.settings.get("confirm_delete_wav", True))
         )
         self.show_preflight_var = tk.BooleanVar(
             value=bool(self.settings.get("show_preflight", True))
+        )
+        self.recordings_auto_scan_var = tk.BooleanVar(
+            value=bool(self.settings.get("recordings_auto_scan", True))
+        )
+        self.recordings_auto_refresh_var = tk.BooleanVar(
+            value=bool(self.settings.get("recordings_auto_refresh", True))
+        )
+        self.recordings_auto_run_var = tk.BooleanVar(
+            value=bool(self.settings.get("recordings_auto_run", False))
+        )
+        self.recordings_delete_sources_var = tk.BooleanVar(
+            value=bool(self.settings.get("recordings_delete_sources", False))
+        )
+        self.recordings_build_archive_var = tk.BooleanVar(
+            value=bool(self.settings.get("recordings_build_archive", True))
         )
         self.source_path_var = tk.StringVar(value=str(self.settings["source_path"]))
         self.output_dir_var = tk.StringVar(value=str(self.settings["output_dir"]))
@@ -344,25 +365,13 @@ class LectureConverterApp(
         self.progress_eta_var = tk.StringVar(value="")
 
         self._build_ui()
-        self._apply_theme()
-        self._configure_tree_tags()
         self._update_heading_indicators()
-        self._refresh_set_selector()
-        self._apply_mode_visibility(initial=True)
         self._update_sha_column()
-        initial_format = self._current_format()
-        self.format_description_var.set(initial_format.description)
-        self._update_quality_controls()
-        self._update_workers_label()
-        self._update_ffmpeg_preview()
-        self._update_naming_preview()
-        self._update_preflight_summary()
         self.refresh_index_table()
 
         self.source_path_var.trace_add(
             "write", lambda *_args: self._on_source_path_changed()
         )
-        self._update_start_button_state()
 
         self._bind_shortcuts()
         self._restore_window_geometry()
@@ -389,65 +398,163 @@ class LectureConverterApp(
 
     def _build_ui(self) -> None:
         self._build_menubar()
-        self.root.minsize(760, 560)
+        self.root.minsize(820, 600)
 
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        outer = ttk.Frame(self.root)
+        outer.pack(fill=tk.BOTH, expand=True)
+        outer.columnconfigure(1, weight=1)
+        outer.rowconfigure(0, weight=1)
 
-        self.convert_tab = ttk.Frame(self.notebook, padding=(10, 8))
-        self.library_tab = ttk.Frame(self.notebook, padding=(10, 8))
-        self.log_tab = ttk.Frame(self.notebook, padding=(10, 8))
-        self.settings_tab = ttk.Frame(self.notebook, padding=(10, 8))
-        self.notebook.add(self.convert_tab, text="Convert")
-        self.notebook.add(self.library_tab, text="Library")
-        self.notebook.add(self.log_tab, text="Log")
-        self.notebook.add(self.settings_tab, text="Settings")
+        self.sidebar = SidebarNav(
+            outer, self._select_section, initial=self._nav_section
+        )
+        self.sidebar.grid(row=0, column=0, rowspan=3, sticky="ns")
+        ttk.Separator(outer, orient=tk.VERTICAL).grid(
+            row=0, column=0, rowspan=3, sticky="nse"
+        )
 
-        self._build_convert_tab(self.convert_tab)
+        self.screen_host = ttk.Frame(outer, padding=8)
+        self.screen_host.grid(row=0, column=1, sticky="nsew")
+        self.screen_host.columnconfigure(0, weight=1)
+        self.screen_host.rowconfigure(0, weight=1)
+
+        self.recordings_screen = ttk.Frame(self.screen_host)
+        self.library_tab = ttk.Frame(self.screen_host)
+        self.tools_screen = ttk.Frame(self.screen_host)
+        self.settings_tab = ttk.Frame(self.screen_host)
+        self.screens = {
+            "recordings": self.recordings_screen,
+            "library": self.library_tab,
+            "tools": self.tools_screen,
+            "settings": self.settings_tab,
+        }
+        for frame in self.screens.values():
+            frame.grid(row=0, column=0, sticky="nsew")
+
+        self._build_recordings_screen(self.recordings_screen)
         self._build_library_tab(self.library_tab)
-        self._build_log_tab(self.log_tab)
+        self._build_tools_screen(self.tools_screen)
         self._build_settings_tab(self.settings_tab)
 
-        tab_names = ("convert", "library", "log", "settings")
-        index = (
-            tab_names.index(self._active_tab)
-            if self._active_tab in tab_names
-            else 0
+        self.status_bar = StatusBar(
+            outer, on_cancel=self.cancel_job, on_toggle_log=self._toggle_log_dock
         )
-        self.notebook.select(index)
-        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self.status_bar.grid(row=1, column=1, sticky="ew")
+        self.status_progress_bar = self.status_bar.progress
+        self.status_cancel_btn = self.status_bar.cancel_button
+        self.jobs.subscribe(self._on_job_snapshot)
+
+        try:
+            dock_px = int(self.settings.get("log_dock_height", 160))
+        except (TypeError, ValueError):
+            dock_px = 160
+        dock_lines = max(4, min(24, round(dock_px / 20)))
+        self.log_dock = LogDock(
+            outer,
+            log_file_name=self.paths.log_file.name,
+            on_open_logs=self._open_logs_dir,
+            on_hide=self._toggle_log_dock,
+            height_lines=dock_lines,
+        )
+        self.log_text = self.log_dock.text
+        self.log_dock.grid(row=2, column=1, sticky="ew")
+        if not self._log_dock_visible:
+            self.log_dock.grid_remove()
+        self.status_bar.set_log_visible(self._log_dock_visible)
+
+        self._select_section(self._nav_section)
+        self._update_source_indicator()
 
     def _build_menubar(self) -> None:
         menubar = tk.Menu(self.root)
-        namer_menu = tk.Menu(menubar, tearoff=False)
-        namer_menu.add_command(
-            label="Open Inspection Pane…", command=self._open_namer_inspection
+
+        file_menu = tk.Menu(menubar, tearoff=False)
+        file_menu.add_command(
+            label="Open Source Folder", command=self._open_source_folder
         )
-        namer_menu.add_command(
-            label="Auto Namer Settings…", command=self._open_namer_settings
+        file_menu.add_command(
+            label="Open Recordings Folder",
+            command=lambda: self._open_namer_dir("recordings_dir"),
         )
-        namer_menu.add_separator()
-        namer_menu.add_command(
-            label="Expire Public Testimonies Now",
-            command=lambda: self._expire_namer_testimonies_now(silent=False),
+        file_menu.add_command(
+            label="Open Testimony Folder",
+            command=lambda: self._open_namer_dir("testimony_dir"),
         )
-        menubar.add_cascade(label="Auto Namer", menu=namer_menu)
+        file_menu.add_command(
+            label="Open Testimony Archive",
+            command=lambda: self._open_namer_dir("testimony_archive_dir"),
+        )
+        file_menu.add_separator()
+        file_menu.add_command(label="Open Logs Folder", command=self._open_logs_dir)
+        file_menu.add_separator()
+        file_menu.add_command(label="Exit", command=self._on_close)
+        menubar.add_cascade(label="File", menu=file_menu)
+
+        view_menu = tk.Menu(menubar, tearoff=False)
+        view_menu.add_command(
+            label="Recordings",
+            accelerator="Ctrl+1",
+            command=lambda: self._select_section("recordings"),
+        )
+        view_menu.add_command(
+            label="Library",
+            accelerator="Ctrl+2",
+            command=lambda: self._select_section("library"),
+        )
+        view_menu.add_command(
+            label="Tools",
+            accelerator="Ctrl+3",
+            command=lambda: self._select_section("tools"),
+        )
+        view_menu.add_command(
+            label="Settings",
+            accelerator="Ctrl+4",
+            command=lambda: self._select_section("settings"),
+        )
+        view_menu.add_separator()
+        view_menu.add_command(
+            label="Toggle Log Dock",
+            accelerator="Ctrl+`",
+            command=self._toggle_log_dock,
+        )
+        menubar.add_cascade(label="View", menu=view_menu)
 
         tools_menu = tk.Menu(menubar, tearoff=False)
-        tools_menu.add_checkbutton(
-            label="Monitor source folder in background",
-            variable=self.background_index_var,
-            command=self._on_background_index_toggle,
+        tools_menu.add_command(
+            label="Manual Conversion…",
+            accelerator="Ctrl+Shift+C",
+            command=self._open_manual_conversion,
         )
         tools_menu.add_command(
-            label="Check source folder now",
-            command=self._check_source_now,
+            label="Recording Settings…", command=self._open_namer_settings
+        )
+        tools_menu.add_command(
+            label="Series Manager…", command=self._open_series_manager
         )
         tools_menu.add_separator()
         tools_menu.add_command(
             label="Audio Content Checker…",
             accelerator="Ctrl+L",
             command=self._open_loudness_checker,
+        )
+        tools_menu.add_command(
+            label="Metadata & Sets…", command=self._open_metadata_editor
+        )
+        tools_menu.add_command(
+            label="Transcription Settings…", command=self._open_transcription_settings
+        )
+        tools_menu.add_command(
+            label="Expire Public Testimonies…",
+            command=lambda: self._expire_namer_testimonies_now(silent=False),
+        )
+        tools_menu.add_separator()
+        tools_menu.add_checkbutton(
+            label="Monitor source folder in background",
+            variable=self.background_index_var,
+            command=self._on_background_index_toggle,
+        )
+        tools_menu.add_command(
+            label="Check source folder now", command=self._check_source_now
         )
         menubar.add_cascade(label="Tools", menu=tools_menu)
 
@@ -469,7 +576,7 @@ class LectureConverterApp(
         self.root.configure(menu=menubar)
 
     def _bind_shortcuts(self) -> None:
-        self.root.bind("<Control-Return>", lambda _event: self.start_conversion())
+        self.root.bind("<Control-Return>", lambda _event: self._on_ctrl_enter())
         self.root.bind("<Escape>", self._on_escape)
         self.root.bind("<F1>", lambda _e: self._open_user_manual())
         self.root.bind("<F5>", lambda _e: self._on_f5_scan())
@@ -478,26 +585,111 @@ class LectureConverterApp(
         self.root.bind("<Control-l>", lambda _e: self._open_loudness_checker())
         self.root.bind("<Control-L>", lambda _e: self._open_loudness_checker())
         self.root.bind(
-            "<Control-comma>", lambda _e: self._select_tab("settings")
+            "<Control-comma>", lambda _e: self._select_section("settings")
         )
         self.root.bind("<Control-o>", lambda _e: self._browse_source_files())
         self.root.bind("<Control-O>", lambda _e: self._browse_source_dir())
-        for index in range(4):
+        self.root.bind("<Control-grave>", lambda _e: self._toggle_log_dock())
+        self.root.bind(
+            "<Control-Shift-C>", lambda _e: self._open_manual_conversion()
+        )
+        sections = ("recordings", "library", "tools", "settings")
+        for index, name in enumerate(sections):
             self.root.bind(
                 f"<Control-Key-{index + 1}>",
-                lambda _e, i=index: self.notebook.select(i),
+                lambda _e, section=name: self._select_section(section),
             )
 
-    def _select_tab(self, name: str) -> None:
-        names = ("convert", "library", "log", "settings")
-        if name in names:
-            self.notebook.select(names.index(name))
+    def _initial_nav_section(self) -> str:
+        valid = {"recordings", "library", "tools", "settings"}
+        saved = str(self.settings.get("nav_section", "") or "")
+        if saved in valid:
+            return saved
+        legacy = str(self.settings.get("active_tab", ""))
+        if legacy in {"library", "settings"}:
+            return legacy
+        return "recordings"
 
-    def _on_tab_changed(self, _event: tk.Event | None = None) -> None:
-        current = self.notebook.index(self.notebook.select())
-        names = ("convert", "library", "log", "settings")
-        self._active_tab = names[current]
+    def _select_tab(self, name: str) -> None:
+        """Compatibility alias for older call sites that used tab names."""
+        if name == "convert":
+            self._open_manual_conversion()
+        elif name == "log":
+            self._set_log_dock_visible(True)
+        else:
+            self._select_section(name)
+
+    def _select_section(self, name: str) -> None:
+        if name not in self.screens:
+            return
+        self._nav_section = name
+        self._active_tab = name
+        self.sidebar.select(name)
+        self.screens[name].tkraise()
         self._schedule_persist_settings()
+
+    def _on_ctrl_enter(self) -> None:
+        focused = None
+        with contextlib.suppress(Exception):
+            focused = self.root.focus_get()
+        if (
+            self._manual_dialog is not None
+            and self._manual_dialog.winfo_exists()
+            and focused is not None
+            and focused.winfo_toplevel() is self._manual_dialog
+        ):
+            self.start_conversion()
+            return
+        if self._nav_section == "recordings" and self.namer_workspace is not None:
+            self.namer_workspace.run_pipeline()
+            return
+        if self._manual_dialog is not None and self._manual_dialog.winfo_exists():
+            self.start_conversion()
+
+    def _on_job_snapshot(self, snap: JobSnapshot) -> None:
+        if not hasattr(self, "status_bar"):
+            return
+        with contextlib.suppress(tk.TclError):
+            self.status_bar.set_status(snap.label or "Ready")
+            self.status_bar.set_progress(snap.fraction, busy=snap.busy)
+            self.status_bar.set_cancel_enabled(snap.busy)
+
+    def _set_log_dock_visible(self, visible: bool) -> None:
+        if visible == self._log_dock_visible:
+            return
+        self._log_dock_visible = visible
+        if visible:
+            self._hidden_log_warnings = 0
+            self._hidden_log_errors = 0
+            self.log_dock.grid()
+        else:
+            self.log_dock.grid_remove()
+        self.status_bar.set_log_visible(visible)
+        self._schedule_persist_settings()
+
+    def _toggle_log_dock(self) -> None:
+        self._set_log_dock_visible(not self._log_dock_visible)
+
+    def _update_source_indicator(self) -> None:
+        try:
+            cfg = NamerConfig.from_settings(self.settings)
+        except Exception:
+            cfg = None
+        source_dir = getattr(cfg, "source_dir", None) if cfg else None
+        if source_dir is None:
+            text = "Source: not configured"
+        elif source_dir.is_dir():
+            text = f"Source: {source_dir}"
+        else:
+            text = f"Source: disconnected ({source_dir})"
+        with contextlib.suppress(Exception):
+            self.sidebar.set_source_status(text)
+            self.status_bar.set_source_status(text)
+            self.status_bar.set_monitor_status(
+                "Monitor: on"
+                if self.background_index_var.get()
+                else "Monitor: off"
+            )
 
     def _restore_window_geometry(self) -> None:
         width, height, suffix = self._geometry_size(self._window_geometry)
@@ -531,34 +723,67 @@ class LectureConverterApp(
 
     def _update_namer_settings(self, updated: dict[str, object]) -> None:
         self.settings.update(updated)
+        if "recordings_auto_scan" in updated:
+            self.recordings_auto_scan_var.set(bool(updated["recordings_auto_scan"]))
+        if "recordings_auto_refresh" in updated:
+            self.recordings_auto_refresh_var.set(
+                bool(updated["recordings_auto_refresh"])
+            )
+        if "recordings_auto_run" in updated:
+            self.recordings_auto_run_var.set(bool(updated["recordings_auto_run"]))
+        if "recordings_delete_sources" in updated:
+            self.recordings_delete_sources_var.set(
+                bool(updated["recordings_delete_sources"])
+            )
+        if "recordings_build_archive" in updated:
+            self.recordings_build_archive_var.set(
+                bool(updated["recordings_build_archive"])
+            )
         self._namer_source_was_available = self._is_namer_source_available()
         self._persist_settings()
+        self._update_source_indicator()
+        if hasattr(self, "_refresh_recordings_cards"):
+            with contextlib.suppress(Exception):
+                self._refresh_recordings_cards()
 
     def _open_namer_inspection(self) -> None:
-        if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
-            self._namer_dialog.lift()
-            self._namer_dialog.focus_set()
-            return
-
-        def _on_dialog_close() -> None:
-            self._namer_dialog = None
-
-        self._namer_dialog = NamerInspectionDialog(
-            self.root,
-            get_settings=lambda: self.settings,
-            on_save_settings=self._update_namer_settings,
-            db=self.db,
-            logger=self.logger,
-            on_close=_on_dialog_close,
-        )
+        self._select_section("recordings")
+        if self.namer_workspace is not None:
+            self.namer_workspace.rescan()
 
     def _open_namer_settings(self) -> None:
         def _on_saved(updated: dict[str, object]) -> None:
             self._update_namer_settings(updated)
-            if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
-                self._namer_dialog.rescan()
+            if self.namer_workspace is not None:
+                self.namer_workspace.rescan()
 
         NamerSettingsDialog(self.root, self.settings, _on_saved)
+
+    def _open_manual_conversion(self) -> None:
+        if (
+            self._manual_dialog is not None
+            and self._manual_dialog.winfo_exists()
+        ):
+            self._manual_dialog.deiconify()
+            self._manual_dialog.lift()
+            self._manual_dialog.focus_set()
+            return
+        self._manual_dialog = ManualConversionDialog(self)
+
+    def _manual_conversion_for_paths(
+        self, paths: list[Path], force: bool = False
+    ) -> None:
+        self._open_manual_conversion()
+        if self._manual_dialog is not None:
+            self._manual_dialog.preload(paths, force=force)
+
+    def _open_series_manager(self) -> None:
+        if self.namer_workspace is not None:
+            self.namer_workspace._open_series_manager()
+
+    def _open_namer_dir(self, attribute: str) -> None:
+        if self.namer_workspace is not None:
+            self.namer_workspace._open_named_dir(attribute)
 
     def _open_user_manual(self) -> None:
         ManualDialog(self.root)
@@ -633,18 +858,20 @@ class LectureConverterApp(
     def _show_shortcuts(self) -> None:
         messagebox.showinfo(
             "Keyboard Shortcuts",
-            "Ctrl+Enter   Start conversion\n"
-            "Esc          Cancel / close\n"
-            "F1           Open the user manual\n"
-            "F5           Rescan source folder\n"
-            "Ctrl+F       Focus search\n"
-            "Ctrl+A       Select all index rows\n"
-            "Delete       Remove selected index rows\n"
-            "Ctrl+O       Choose source files\n"
-            "Ctrl+Shift+O Choose source folder\n"
-            "Ctrl+1…4     Convert / Library / Log / Settings tabs\n"
-            "Ctrl+L       Audio Content Checker\n"
-            "Ctrl+,       Settings tab",
+            "Ctrl+Enter    Start conversion\n"
+            "Esc           Cancel / close\n"
+            "F1            Open the user manual\n"
+            "F5            Rescan source folder\n"
+            "Ctrl+F        Focus search\n"
+            "Ctrl+A        Select all index rows\n"
+            "Delete        Remove selected index rows\n"
+            "Ctrl+O        Choose source files\n"
+            "Ctrl+Shift+O  Choose source folder\n"
+            "Ctrl+1…4      Recordings / Library / Tools / Settings\n"
+            "Ctrl+`        Toggle the log dock\n"
+            "Ctrl+Shift+C  Manual conversion\n"
+            "Ctrl+L        Audio Content Checker\n"
+            "Ctrl+,        Settings",
             parent=self.root,
         )
 
@@ -699,22 +926,107 @@ class LectureConverterApp(
         self._namer_startup_after_id = None
         self._expire_namer_testimonies_now(silent=True)
         self._namer_source_was_available = self._is_namer_source_available()
+        self._source_watcher = RecordingSourceWatcher(
+            get_source_dir=self._namer_source_dir,
+            on_appeared=self._on_source_appeared,
+            on_changed=self._on_source_changed,
+            on_disappeared=self._on_source_disappeared,
+        )
         self._namer_drive_after_id = self.root.after(3000, self._poll_namer_drive)
 
+    def _namer_source_dir(self) -> Path | None:
+        try:
+            return NamerConfig.from_settings(self.settings).source_dir
+        except Exception:
+            return None
+
+    def _on_source_appeared(self, source: Path) -> None:
+        self.logger.info("Recordings source appeared: %s", source)
+        self._recordings_new_files_count = 0
+        self._update_source_indicator()
+        if self.namer_workspace is not None:
+            self.namer_workspace.refresh_source_state()
+        should_open = bool(
+            self.recordings_auto_scan_var.get()
+            or self.settings.get("namer_autoopen_on_drive_insert", False)
+        )
+        if should_open:
+            self._select_section("recordings")
+            if self.namer_workspace is not None:
+                self.namer_workspace.rescan()
+
+    def _on_source_changed(self, source: Path) -> None:
+        self._recordings_new_files_count += 1
+        if hasattr(self, "_refresh_recordings_cards"):
+            with contextlib.suppress(Exception):
+                self._refresh_recordings_cards()
+        if not self.recordings_auto_refresh_var.get():
+            return
+        if self.namer_workspace is None or self.namer_workspace.is_busy():
+            return
+        if self._source_refresh_after_id is not None:
+            with contextlib.suppress(Exception):
+                self.root.after_cancel(self._source_refresh_after_id)
+        self._source_refresh_after_id = self.root.after(
+            500, lambda s=source: self._debounced_source_refresh(s)
+        )
+
+    def _debounced_source_refresh(self, source: Path) -> None:
+        self._source_refresh_after_id = None
+        if self.namer_workspace is None or self.namer_workspace.is_busy():
+            return
+        self._recordings_new_files_count = 0
+        self.logger.info("New files detected in source: %s", source)
+        self.namer_workspace.rescan()
+
+    def _on_source_disappeared(self, source: Path | None) -> None:
+        self.logger.warning("Recordings source disappeared: %s", source)
+        if self.namer_workspace is not None:
+            self.namer_workspace.refresh_source_state()
+        self._update_source_indicator()
+        if hasattr(self, "_refresh_recordings_cards"):
+            with contextlib.suppress(Exception):
+                self._refresh_recordings_cards()
+
     def _poll_namer_drive(self) -> None:
-        available = self._is_namer_source_available()
-        if (
-            available
-            and not self._namer_source_was_available
-            and bool(self.settings.get("namer_autoopen_on_drive_insert", False))
-        ):
-            self.logger.info(
-                "Auto Namer source directory appeared (%s); opening Inspection Pane.",
-                self.settings.get("namer_source_dir", ""),
-            )
-            self._open_namer_inspection()
-        self._namer_source_was_available = available
+        if self._source_watcher is not None:
+            self._source_watcher.poll()
         self._namer_drive_after_id = self.root.after(3000, self._poll_namer_drive)
+
+    def _on_recordings_plan_ready(self) -> None:
+        self._recordings_new_files_count = 0
+        self._update_source_indicator()
+        if hasattr(self, "_refresh_recordings_cards"):
+            with contextlib.suppress(Exception):
+                self._refresh_recordings_cards()
+        workspace = self.namer_workspace
+        if workspace is None:
+            return
+        signature = tuple(
+            str(row.source_path)
+            + "|"
+            + (row.edited_rel_path or row.generated_rel_path)
+            for row in workspace.rows
+        )
+        if signature == self._auto_run_signature:
+            return
+        self._auto_run_signature = signature
+        if self.recordings_auto_run_var.get() and workspace.plan_is_clean():
+            self.root.after(250, self._maybe_auto_run)
+
+    def _maybe_auto_run(self) -> None:
+        workspace = self.namer_workspace
+        if workspace is None or not self.recordings_auto_run_var.get():
+            return
+        if workspace.is_busy() or self.jobs.is_busy():
+            return
+        if not workspace.plan_is_clean():
+            self.logger.info(
+                "Auto-run skipped: plan has duplicates, missing destinations, or Needs edit rows."
+            )
+            return
+        self.logger.info("Auto-run enabled and plan is clean; starting pipeline.")
+        workspace.run_pipeline()
 
     def _background_interval_seconds(self) -> int:
         try:
@@ -914,11 +1226,66 @@ class LectureConverterApp(
         with contextlib.suppress(Exception):
             self._set_settings_busy(busy)
 
-        self.cancel_btn.configure(state=tk.NORMAL if busy else tk.DISABLED)
+        self._set_cancel_enabled(busy)
         self._update_start_button_state()
         if status_text is not None:
             self.current_file_var.set(status_text)
             self.progress_line_var.set(status_text)
+            self.status_bar.set_status(status_text)
+
+    def _set_cancel_enabled(self, enabled: bool) -> None:
+        with contextlib.suppress(Exception):
+            self.status_cancel_btn.configure(
+                state=tk.NORMAL if enabled else tk.DISABLED
+            )
+        cancel_btn = getattr(self, "cancel_btn", None)
+        if cancel_btn is not None and cancel_btn is not self.status_cancel_btn:
+            with contextlib.suppress(Exception):
+                cancel_btn.configure(
+                    state=tk.NORMAL if enabled else tk.DISABLED
+                )
+
+    def _progress_widgets(self) -> list[object]:
+        widgets: list[object] = [self.status_progress_bar]
+        progress_bar = getattr(self, "progress_bar", None)
+        if progress_bar is not None and progress_bar is not self.status_progress_bar:
+            widgets.append(progress_bar)
+        return widgets
+
+    def _set_progress(
+        self,
+        *,
+        value: float | None = None,
+        maximum: float | None = None,
+        stop: bool = False,
+        determinate: bool = False,
+    ) -> None:
+        for widget in self._progress_widgets():
+            with contextlib.suppress(Exception):
+                if stop:
+                    widget.stop()
+                if determinate:
+                    widget.configure(mode="determinate")
+                if maximum is not None:
+                    widget.configure(maximum=maximum)
+                if value is not None:
+                    widget.configure(value=value)
+        if value is not None and maximum:
+            self.status_bar.set_progress(value / maximum)
+        elif determinate:
+            self.status_bar.set_progress(0.0)
+
+    def _set_open_output_enabled(self, enabled: bool) -> None:
+        button = getattr(self, "open_output_btn", None)
+        if button is not None:
+            with contextlib.suppress(Exception):
+                button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+
+    def _set_show_errors_enabled(self, enabled: bool) -> None:
+        button = getattr(self, "show_errors_btn", None)
+        if button is not None:
+            with contextlib.suppress(Exception):
+                button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
 
     def _update_start_button_state(self) -> None:
         if self.target_mode_var.get() == "files":
@@ -926,7 +1293,10 @@ class LectureConverterApp(
         else:
             has_input = bool(self.source_path_var.get().strip())
         state = tk.NORMAL if has_input and not self.is_busy else tk.DISABLED
-        self.start_btn.configure(state=state)
+        start_btn = getattr(self, "start_btn", None)
+        if start_btn is not None:
+            with contextlib.suppress(Exception):
+                start_btn.configure(state=state)
 
     def _on_escape(self, _event: tk.Event | None = None) -> None:
         if self.is_busy:
@@ -971,8 +1341,22 @@ class LectureConverterApp(
             "advanced_mode": bool(self.advanced_mode_var.get()),
             "advanced_panel_open": bool(self.advanced_mode_var.get()),
             "window_geometry": cur_geo or self._window_geometry,
-            "active_tab": self._active_tab,
-            "theme": self.theme_var.get().lower(),
+            "active_tab": self._nav_section,
+            "nav_section": self._nav_section,
+            "log_dock_open": bool(self._log_dock_visible),
+            "log_dock_height": int(self.settings.get("log_dock_height", 160)),
+            "recordings_auto_scan": bool(self.recordings_auto_scan_var.get()),
+            "recordings_auto_refresh": bool(self.recordings_auto_refresh_var.get()),
+            "recordings_auto_run": bool(self.recordings_auto_run_var.get()),
+            "recordings_delete_sources": bool(
+                self.recordings_delete_sources_var.get()
+            ),
+            "recordings_build_archive": bool(
+                self.recordings_build_archive_var.get()
+            ),
+            "manual_conversion_geometry": str(
+                self.settings.get("manual_conversion_geometry", "")
+            ),
             "show_sha256": bool(self.show_sha_var.get()),
             "confirm_delete_wav": bool(self.confirm_delete_var.get()),
             "show_preflight": bool(self.show_preflight_var.get()),
@@ -1314,7 +1698,12 @@ class LectureConverterApp(
         )
 
     def start_scan(self, deep_verify: bool = False) -> None:
-        if self.worker_thread and self.worker_thread.is_alive():
+        if (self.worker_thread and self.worker_thread.is_alive()) or self.jobs.is_busy():
+            messagebox.showinfo(
+                "Job In Progress",
+                f"Please wait for the active job ({self.jobs.active_label}) to finish.",
+                parent=self.root,
+            )
             return
 
         validated = self._get_validated_input(require_folder=True)
@@ -1323,20 +1712,29 @@ class LectureConverterApp(
         source_path, output_path, _ = validated
         self._persist_settings()
 
+        label = (
+            "Verifying SHA-256 checksums..."
+            if deep_verify
+            else "Scanning source folder..."
+        )
+        token = self.jobs.begin_job(
+            "checksum" if deep_verify else "scan",
+            label,
+            total=0,
+            on_cancel=self.cancel_job,
+        )
+        if token is None:
+            return
+        self._active_job_token = token
+
         self.cancel_event.clear()
         self._job_started_at = time.monotonic()
-        self.progress_bar.stop()
-        self.progress_bar.configure(mode="determinate", value=0)
+        self._set_progress(stop=True, determinate=True, value=0)
         self.progress_percent_var.set("0%")
         self.progress_eta_var.set("")
         self._last_output_dir = output_path or source_path
-        self.open_output_btn.configure(state=tk.DISABLED)
-        self._set_busy(
-            True,
-            "Verifying SHA-256 checksums..."
-            if deep_verify
-            else "Scanning source folder...",
-        )
+        self._set_open_output_enabled(False)
+        self._set_busy(True, label)
 
         options = self._build_options(source_path, output_path)
         self.worker_thread = threading.Thread(
@@ -1366,7 +1764,12 @@ class LectureConverterApp(
             return 0
 
     def start_conversion(self) -> None:
-        if self.worker_thread and self.worker_thread.is_alive():
+        if (self.worker_thread and self.worker_thread.is_alive()) or self.jobs.is_busy():
+            messagebox.showinfo(
+                "Job In Progress",
+                f"Please wait for the active job ({self.jobs.active_label}) to finish.",
+                parent=self.root,
+            )
             return
 
         ffmpeg_exe = find_ffmpeg_executable()
@@ -1468,20 +1871,34 @@ class LectureConverterApp(
         target_files: list[Path] | None,
         target_destinations: dict[Path, Path] | None = None,
     ) -> None:
+        total = self._count_conversion_targets(options.source_path, target_files)
+        token = self.jobs.begin_job(
+            "manual_conversion",
+            "Preparing conversion…",
+            total=total,
+            on_cancel=self.cancel_job,
+        )
+        if token is None:
+            messagebox.showinfo(
+                "Job In Progress",
+                f"Please wait for the active job ({self.jobs.active_label}) to finish.",
+                parent=self.root,
+            )
+            return
+        self._active_job_token = token
+
         self.cancel_event.clear()
         self._job_started_at = time.monotonic()
-        self.progress_bar.stop()
-        self.progress_bar.configure(mode="determinate", value=0)
+        self._set_progress(stop=True, determinate=True, value=0)
         self.progress_percent_var.set("0%")
         self.progress_eta_var.set("")
         self._last_output_dir = options.output_path or options.source_path
-        self.open_output_btn.configure(state=tk.DISABLED)
+        self._set_open_output_enabled(False)
         self._failed_records.clear()
         self._failed_keys.clear()
         self._last_stats = {}
         self.failure_var.set("")
-        with contextlib.suppress(Exception):
-            self.show_errors_btn.configure(state=tk.DISABLED)
+        self._set_show_errors_enabled(False)
         self._set_busy(True, "Preparing conversion…")
 
         self.worker_thread = threading.Thread(
@@ -1500,9 +1917,16 @@ class LectureConverterApp(
         self.worker_thread.start()
 
     def cancel_job(self) -> None:
+        if (
+            self.jobs.is_busy()
+            and self.jobs.active_kind == "namer_pipeline"
+        ):
+            self.jobs.cancel_active_job()
+            return
         self.cancel_event.set()
-        self.cancel_btn.configure(state=tk.DISABLED)
+        self._set_cancel_enabled(False)
         self.current_file_var.set("Cancelling...")
+        self.status_bar.set_status("Cancelling…")
         self.logger.warning("Cancellation requested; terminating active tasks...")
 
     def _on_close(self) -> None:
@@ -1515,10 +1939,15 @@ class LectureConverterApp(
             self.cancel_event.set()
             self.worker_thread.join(timeout=3.5)
 
-        if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
-            self._namer_dialog._handle_close()
-            if self._namer_dialog is not None and self._namer_dialog.winfo_exists():
-                return
+        if self.namer_workspace is not None:
+            with contextlib.suppress(Exception):
+                self.namer_workspace.shutdown()
+        if (
+            self._manual_dialog is not None
+            and self._manual_dialog.winfo_exists()
+        ):
+            self._manual_dialog.destroy()
+            self._manual_dialog = None
 
         self._background_cancel_event.set()
         if (
@@ -1537,6 +1966,7 @@ class LectureConverterApp(
             self._settings_after_id,
             self._namer_startup_after_id,
             self._namer_drive_after_id,
+            self._source_refresh_after_id,
             self._background_after_id,
         ):
             if after_id is not None:
@@ -1577,8 +2007,7 @@ class LectureConverterApp(
         self._failed_records.append({"name": name or "(unknown file)", "error": error})
         count = len(self._failed_records)
         self.failure_var.set(f"{count} need attention")
-        with contextlib.suppress(Exception):
-            self.show_errors_btn.configure(state=tk.NORMAL)
+        self._set_show_errors_enabled(True)
 
     def _poll_queues(self) -> None:
         new_lines = []
@@ -1597,6 +2026,16 @@ class LectureConverterApp(
                 self.log_text.delete("1.0", f"{excess + 1}.0")
             self.log_text.see(tk.END)
             self.log_text.configure(state=tk.DISABLED)
+            if not self._log_dock_visible:
+                for line in new_lines:
+                    if " ERROR " in line or " CRITICAL " in line:
+                        self._hidden_log_errors += 1
+                    elif " WARNING " in line:
+                        self._hidden_log_warnings += 1
+                if self._hidden_log_warnings or self._hidden_log_errors:
+                    self.status_bar.set_log_alerts(
+                        self._hidden_log_warnings, self._hidden_log_errors
+                    )
 
         messages: list[tuple] = []
         while True:
@@ -1615,7 +2054,7 @@ class LectureConverterApp(
             if kind in last_progress_index and last_progress_index[kind] != idx:
                 continue
             if kind == "init_progress":
-                self.progress_bar.configure(maximum=100, value=0)
+                self._set_progress(maximum=100, value=0)
                 self.progress_percent_var.set("0%")
                 self.progress_eta_var.set("")
                 total = int(msg[1]) if len(msg) > 1 else 0
@@ -1626,11 +2065,15 @@ class LectureConverterApp(
                 else:
                     self.progress_line_var.set("Starting…")
             elif kind == "scan_progress":
-                self._update_progress_display(float(msg[1]))
+                fraction = float(msg[1])
+                self._update_progress_display(fraction)
+                self.jobs.update_job(self._active_job_token, fraction=fraction)
             elif kind == "encode_progress":
                 overall, _completed, s = msg[1], msg[2], msg[3]
-                self._update_progress_display(float(overall))
+                fraction = float(overall)
+                self._update_progress_display(fraction)
                 self.summary_var.set(format_stats_sentence(s))
+                self.jobs.update_job(self._active_job_token, fraction=fraction)
             elif kind == "current":
                 if not self.cancel_event.is_set():
                     if len(msg) >= 4 and isinstance(msg[1], int):
@@ -1644,19 +2087,25 @@ class LectureConverterApp(
                         text = str(msg[1])
                         self.progress_line_var.set(text)
                     self.current_file_var.set(self.progress_line_var.get())
+                    self.jobs.update_job(
+                        self._active_job_token, text=self.progress_line_var.get()
+                    )
             elif kind == "stats":
                 s = msg[1]
                 self.summary_var.set(format_stats_sentence(s))
             elif kind == "progress":
                 _step, fraction, s, rec = msg[1], msg[2], msg[3], msg[4]
                 self._update_progress_display(float(fraction))
+                self.jobs.update_job(
+                    self._active_job_token, fraction=float(fraction)
+                )
                 self.summary_var.set(format_stats_sentence(s))
                 if rec is not None:
                     self._record_failure(rec)
                     self._apply_row_update(rec)
             elif kind == "scan_done":
                 summary = msg[1]
-                self.progress_bar.stop()
+                self._set_progress(stop=True)
                 self.progress_eta_var.set("")
                 if self.cancel_event.is_set():
                     status = f"Scan cancelled ({summary['indexed']} indexed)"
@@ -1670,16 +2119,18 @@ class LectureConverterApp(
                         f"Missing: {summary['missing']}"
                     )
                 self._set_busy(False, status)
+                self.jobs.finish_job(self._active_job_token, summary=status)
+                self._active_job_token = None
                 self.refresh_index_table()
                 if (
                     self._last_output_dir is not None
                     and self._last_output_dir.exists()
                 ):
-                    self.open_output_btn.configure(state=tk.NORMAL)
+                    self._set_open_output_enabled(True)
                 self._schedule_progress_reset()
             elif kind == "transcribe_done":
                 stats = msg[1]
-                self.progress_bar.stop()
+                self._set_progress(stop=True)
                 self.progress_eta_var.set("")
                 if self.cancel_event.is_set():
                     status = "Transcription cancelled"
@@ -1690,6 +2141,8 @@ class LectureConverterApp(
                         f"{stats['failed']} failed"
                     )
                 self._set_busy(False, status)
+                self.jobs.finish_job(self._active_job_token, summary=status)
+                self._active_job_token = None
                 self.refresh_index_table()
                 self._schedule_progress_reset()
             elif kind == "done":
@@ -1712,12 +2165,14 @@ class LectureConverterApp(
                     if s["failed"]:
                         status += f", {s['failed']} failed"
                 self._set_busy(False, status)
+                self.jobs.finish_job(self._active_job_token, summary=status)
+                self._active_job_token = None
                 self.refresh_index_table()
                 if (
                     self._last_output_dir is not None
                     and self._last_output_dir.exists()
                 ):
-                    self.open_output_btn.configure(state=tk.NORMAL)
+                    self._set_open_output_enabled(True)
                 self._schedule_progress_reset()
                 self._notify_conversion_finished(s)
 

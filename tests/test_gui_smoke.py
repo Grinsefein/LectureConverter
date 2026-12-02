@@ -33,20 +33,35 @@ class TestGuiSmoke(unittest.TestCase):
         # Importing tkinter and building classes is safe without a display;
         # only instantiating Tk() needs one.
         import chapelsound.gui.app  # noqa: F401
+        import chapelsound.gui.jobs  # noqa: F401
         import chapelsound.gui.loudness_dialog  # noqa: F401
+        import chapelsound.gui.manual_conversion  # noqa: F401
+        import chapelsound.gui.namer_dialog  # noqa: F401
         import chapelsound.gui.namer_inspection  # noqa: F401
+        import chapelsound.gui.namer_settings  # noqa: F401
+        import chapelsound.gui.namer_workspace  # noqa: F401
+        import chapelsound.gui.recording_watcher  # noqa: F401
+        import chapelsound.gui.screens.recordings  # noqa: F401
+        import chapelsound.gui.screens.tools  # noqa: F401
         import chapelsound.gui.series_manager  # noqa: F401
+        import chapelsound.gui.shell  # noqa: F401
         import chapelsound.namer.series  # noqa: F401
 
     def test_manual_markdown_is_complete(self) -> None:
         for heading in (
+            "## Quick start (Recordings)",
+            "## Manual conversion",
+            "## Navigation and log dock",
             "## MP3 + FLAC dual output",
-            "## Testimony retention",
-            "## Multiple series in one week",
+            "### Auto-scan vs auto-run",
+            "### Testimony retention",
+            "### Multiple series in one week",
             "## Audio Content Checker",
             "## Keyboard shortcuts",
         ):
             self.assertIn(heading, USER_MANUAL_MARKDOWN)
+        self.assertNotIn("sv-ttk", USER_MANUAL_MARKDOWN.lower())
+        self.assertNotIn("dark mode", USER_MANUAL_MARKDOWN.lower())
 
     def test_committed_markdown_manual_matches_app(self) -> None:
         docs = PACKAGE_ROOT.parent.parent / "docs" / "USER_MANUAL.md"

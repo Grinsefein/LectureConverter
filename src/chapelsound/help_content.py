@@ -5,41 +5,66 @@ from __future__ import annotations
 USER_MANUAL_MARKDOWN = """\
 # ChapelSound LectureConverter — User Manual
 
-ChapelSound converts sermon, lecture, and testimony recordings into small MP3s
-while keeping a verified lossless FLAC master. It also indexes every source,
-detects changes, writes ID3 tags, and can organise incoming recorder files with
-the Auto Namer.
+ChapelSound organises incoming recorder files with the Auto Namer and converts
+sermon, lecture, and testimony recordings into small MP3s while keeping a
+verified lossless FLAC master. It also indexes every source, detects changes,
+and writes ID3 tags.
 
-## Quick start
+## Quick start (Recordings)
 
-1. On the **Convert** tab, click **Choose…** and pick audio files or a folder.
-   Sources may be `.wav` or `.flac`; existing FLAC sources are already the
-   lossless master and only need the MP3 companion.
-2. Pick an output folder if you want one. By default the MP3 and FLAC are
-   written next to each source file.
-3. Simple Mode uses a standard speech MP3. Turn on **Advanced settings** when
-   you need presets, other formats, quality, FLAC options or naming patterns.
-4. Click **Start** (or press **Ctrl+Enter**). Progress appears directly below
-   the button, and failures are shown in red with **Show errors**.
-5. Deleting originals is **off by default**. If you enable
-   **⚠ Delete original WAV files when done**, the app asks once before the run
-   and removes a WAV only after the outputs verify.
+1. Open the **Recordings** screen (the default home screen in the left
+   sidebar). If your recording folders are not yet set, click **Set up
+   recording folders…** to choose your source (recorder/SD) folder and
+   destination folders.
+2. Incoming recordings are scanned automatically when the source appears (when
+   auto-scan is enabled) or whenever you click **Rescan** (**F5**).
+3. Review the proposed folder paths, types (**L**ecture, **T**estimony,
+   **S**unday service, **D**elete/Unused), series, and **Needs edit** flags
+   directly in the inline inspection table.
+4. Nothing is copied, converted, or deleted until you click **Run Pipeline** (or
+   press **Ctrl+Enter**), unless you explicitly opt in to auto-run under
+   **Settings → Recording workflow**.
+5. Deleting source files is **off by default**. When enabled, a source file is
+   removed only after its copy and outputs pass SHA-256 and audio verification.
 
-## The four tabs
+## Manual conversion
 
-- **Convert** — source, output, Start/Cancel, friendly progress and an optional
-  **Advanced settings** panel for presets, format, quality, speed, archiving,
-  metadata and naming.
-- **Library** — every file the app has indexed, with plain-language statuses,
-  filters, search and right-click actions. The SHA-256 column is hidden unless
+To convert individual files or folders outside the weekly Recordings workflow:
+
+1. Open **Tools → Manual conversion…** (or press **Ctrl+Shift+C**, or right-click
+   files in **Library** and choose **Convert Selected File(s)**).
+2. Click **Choose…** and pick audio files (`.wav` or `.flac`) or a folder.
+3. By default, outputs are written next to each source file using standard
+   speech MP3 + FLAC archive settings. Turn on **Advanced settings** when you
+   need presets, other formats, quality, custom naming patterns, or metadata
+   options.
+4. Click **Start** (or **Ctrl+Enter**). If you close the dialog while a job is
+   running and choose to keep it running, progress remains visible in the
+   global status bar.
+
+## Navigation and log dock
+
+The left sidebar switches between the four main screens:
+
+- **Recordings** — state-driven home screen with source status, setup card
+  (when folders are missing), plan summary, inline inspection table, and
+  pipeline controls.
+- **Library** — every file the app has indexed, with plain-text statuses,
+  filters, search, and right-click actions. The SHA-256 column is hidden unless
   you enable it in Settings.
-- **Log** — the persistent application log, with Copy log, Clear view and a
-  shortcut to the logs folder.
-- **Settings** — theme, SHA-256 column, completion pop-up, delete confirmation,
-  the pre-flight summary, and the background monitor.
+- **Tools** — utility cards for **Manual conversion**, **Recording settings**,
+  **Series manager**, **Audio content checker**, **Metadata & sets**,
+  **Transcription**, **Testimony retention**, **Background monitor**, and
+  **Logs and help**.
+- **Settings** — Library/appearance options (SHA-256 column, completion pop-up),
+  Recording workflow (auto-scan, auto-refresh, opt-in auto-run), Background
+  monitor, Safety (delete confirmation, preflight summary), and Logs and help.
 
-Dark mode is optional: install the `theme` extra (`pip install
-chapelsound[theme]`) and choose **Dark** under **Settings → Appearance**.
+The persistent **Log** is a collapsible bottom dock accessible from any screen
+via the **Log** button in the status bar, **View → Toggle Log Dock**, or
+**Ctrl+`**. When closed, any new warnings or errors are counted in the status
+bar. ChapelSound uses the standard native platform Tkinter appearance with no
+third-party themes.
 
 ## MP3 + FLAC dual output
 
@@ -51,7 +76,8 @@ The default pipeline produces two files for every source:
 | `.flac` | Lossless archive master | 150–400 MB per hour |
 
 * FLAC uses compression level **5** by default (0 = fastest, 12 = smallest).
-  Change it under **Advanced settings → Keep lossless FLAC archive**.
+  Change it under **Advanced settings → Keep lossless FLAC archive** in Manual
+  conversion.
 * The FLAC archive is a raw source master: speech filters are **not** applied
   unless you enable **Apply speech filters to FLAC too**.
 * Source WAVs are never deleted until:
@@ -78,39 +104,50 @@ focuses search; **Delete** removes the selected index rows (not files).
 
 ### Background index monitor
 
-Advanced mode has **Monitor source folder in background**, enabled by default
-with a check every 30 seconds. The same switch is under **Tools**, which also has
-**Check source folder now**. The monitor compares source size and modification
-time against SQLite and runs the normal index scan only when it finds new,
-changed, missing, restored, or unhashed files. It pauses while a scan or
-conversion is running and resumes afterwards. This is portable polling rather
-than a filesystem event hook, so it also works on removable drives and network
-folders.
+**Settings → Background monitor** controls **Monitor source folder in
+background**, enabled by default with a check every 30 seconds. The same option
+is under **Tools**, which also has **Check source folder now**. The monitor
+compares source size and modification time against SQLite and runs the normal
+index scan only when it finds new, changed, missing, restored, or unhashed
+files. It pauses while a scan, conversion, or pipeline job is running and resumes
+afterwards. This is portable polling rather than a filesystem event hook, so it
+also works on removable drives and network folders.
 
 ## Metadata and automatic tagging
 
-Open **Metadata…** to edit ID3 fields: title, speaker, album/series, term,
-lecture hour, track/disc, genre, language, comment, cover art, chapters,
-transcripts, and custom `TXXX` values.
+Open **Tools → Metadata & sets** (or **Metadata…** in Manual conversion) to edit
+ID3 fields: title, speaker, album/series, term, lecture hour, track/disc, genre,
+language, comment, cover art, chapters, transcripts, and custom `TXXX` values.
 
 **Auto-fill empty tags from filenames** (enabled by default) derives the title
 and recording date from the source filename. Explicit values you type always
 win. **Auto-number tracks** assigns sequential numbers when a track number is
 empty.
 
-The Auto Namer writes a fuller tag set automatically from the planned row:
-series/album, speaker (testimonies), lecture hour, track number, genre, and the
-recording date. Both the MP3 and FLAC carry the same tags.
+The Recordings pipeline writes a fuller tag set automatically from the planned
+row: series/album, speaker (testimonies), lecture hour, track number, genre, and
+the recording date. Both the MP3 and FLAC carry the same tags.
 
 Derived source details are stored as separate `TXXX` frames and are never merged
 into the artist field: `CO_SPEAKER`, `RECORDING_YEAR`, `SOURCE_FORMAT`,
 `SOURCE_FILESIZE`, and `LENGTH` (seconds). The **Co-Speaker** field is editable
 on the Metadata **Core** tab.
 
-## Auto Namer
+## Auto Namer & Recordings workflow
 
-The Auto Namer scans a recorder/SD folder, classifies files, proposes names, and
-copies them with SHA-256 verification.
+The Recordings screen scans your recorder/SD folder, classifies files, proposes
+names, and copies them with SHA-256 verification.
+
+### Auto-scan vs auto-run
+
+* **Auto-scan** (on by default): when the source drive appears or the app starts,
+  ChapelSound switches to **Recordings** and builds a fresh plan for review.
+* **Auto-refresh** (on by default): when new files arrive on a mounted source,
+  the plan refreshes after a short pause without stealing focus.
+* **Auto-run** (opt-in, off by default): only when explicitly enabled in
+  Settings / Recording settings, a clean plan runs automatically. Duplicate
+  target names, missing destination folders, or **Needs edit** rows always block
+  auto-run.
 
 ### Classification
 
@@ -126,9 +163,9 @@ copies them with SHA-256 verification.
 Tick **Needs edit** on a row when the recording must be repaired manually, for
 example when the recorder stopped mid-lecture and started a second file. Add an
 optional note such as “join with the next file”. The mark is stored in SQLite
-(`namer_edit_queue`), shown in the Inspection Pane and the Library, and the row
-is skipped by the normal pipeline until you clear it. Marking never joins or
-cuts audio by itself.
+(`namer_edit_queue`), shown in the Recordings inspection table and the Library,
+and the row is skipped by the normal pipeline until you clear it. Marking never
+joins or cuts audio by itself.
 
 ### Naming
 
@@ -149,21 +186,20 @@ Protected date, week, and hour parts still revert to the generated values.
 
 If more than one lecture series occurs in the same week, the planner cannot
 guess which file belongs to which series. Use the **Series** dropdown in the
-Inspection Pane to assign each row manually. The chosen series is used for the
+inspection table to assign each row manually. The chosen series is used for the
 folder name, album tag, and track numbering. No automatic disambiguation is
 attempted. For a permanent mapping, open **Manage Series…** and set the series
 for that ISO week; SQLite mappings take precedence over the optional text table.
 
 ### Regex tester
 
-**Auto Namer → Auto Namer Settings…** contains a **Test sample** field. Type a
-filename and press **Test Regex** to see the parsed date/time and named groups.
-The pattern must contain named groups `(?P<date>\\d{8})` and
-`(?P<time>\\d{6})`.
+**Recording Settings…** contains a **Test sample** field. Type a filename and
+press **Test Regex** to see the parsed date/time and named groups. The pattern
+must contain named groups `(?P<date>\\d{8})` and `(?P<time>\\d{6})`.
 
 ### Archive after copy
 
-Enable **After copy: build verified FLAC + MP3** in the Inspection Pane to run
+Enable **After copy: build verified FLAC + MP3** on the Recordings screen to run
 the same dual-output pipeline on each copied WAV. The copied WAV is removed only
 when both outputs verify, so archive folders end up with FLAC + MP3 instead of
 large WAVs.
@@ -180,23 +216,21 @@ Every confirmed row runs the same explicit pipeline:
 4. **Delete source** — remove the original only when deletion is enabled and
    every verification passed.
 
-The progress line shows the current stage, and the confirmation dialog repeats
-the order before anything is changed.
-
 ### Short-recording safety cap
 
 Recordings shorter than **Minimum keep duration** (default 60 seconds) are
 automatically marked **DELETE**, whatever their recording type. Files whose
-duration cannot be probed are kept. Change or disable the cap under **Auto Namer
+duration cannot be probed are kept. Change or disable the cap under **Recording
 Settings…**. Rows marked Delete are removed only after you confirm; unused rows
 are remembered in SQLite so they stay unused on later scans.
 
 ### Source disconnect and eject
 
-The Inspection Pane checks the source every few seconds. If the drive or folder
-disappears, it warns and closes (configurable under Auto Namer Settings…). Use
-**Eject Source** to unmount the drive safely after copying; it is disabled while
-a copy/convert operation is running.
+The source watcher monitors your recorder folder while idle. If the drive or
+folder disappears, the Recordings screen updates its status and disables or
+clears the plan according to **Clear plan when the source folder/drive
+disappears**. Use **Eject Source** to unmount the drive safely after copying; it
+is disabled while a pipeline job is running.
 
 ### Folder shortcuts and row details
 
@@ -206,11 +240,11 @@ date/time, duration, size, hour, and track number.
 
 ### Series Manager
 
-Open **Manage Series…** in the Inspection Pane to store week-to-series mappings
-in SQLite. The Series Manager can add or update a week, remove a mapping, or
-rename a series across matching week/cross-week folders, audio filenames,
-MP3/FLAC Album/Series tags, and the SQLite index in one step. Folder and file
-renames are optional, and nothing is deleted by the manager.
+Open **Manage Series…** (on the Recordings screen or under **Tools**) to store
+week-to-series mappings in SQLite. The Series Manager can add or update a week,
+remove a mapping, or rename a series across matching week/cross-week folders,
+audio filenames, MP3/FLAC Album/Series tags, and the SQLite index in one step.
+Folder and file renames are optional, and nothing is deleted by the manager.
 
 ### Testimony retention
 
@@ -221,8 +255,8 @@ Deleting is previewed first; archive files are never expired.
 
 ## Audio Content Checker
 
-Open **Tools → Audio Content Checker…** (Ctrl+L), or **Check Audio Levels…** in
-the Auto Namer toolbar, to see whether a batch of recordings is roughly equally
+Open **Tools → Audio content checker** (**Ctrl+L**), or **Check Audio Levels…**
+on the Recordings screen, to see whether a batch of recordings is roughly equally
 loud before you publish it.
 
 * The checker runs ffmpeg's `loudnorm` filter in measurement-only mode and
@@ -244,7 +278,7 @@ loud before you publish it.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+Enter | Start conversion |
+| Ctrl+Enter | Run pipeline (Recordings) or start conversion (Manual conversion) |
 | Esc | Cancel the running job / close dialog |
 | F1 | Open this manual |
 | F5 | Rescan the source folder |
@@ -253,9 +287,11 @@ loud before you publish it.
 | Delete | Remove selected index rows |
 | Ctrl+O | Choose source files |
 | Ctrl+Shift+O | Choose a source folder |
+| Ctrl+Shift+C | Open Manual conversion |
 | Ctrl+L | Open the Audio Content Checker |
 | Ctrl+, | Open Settings |
-| Ctrl+1 … Ctrl+4 | Jump to Convert, Library, Log or Settings |
+| Ctrl+` | Toggle the Log dock |
+| Ctrl+1 … Ctrl+4 | Jump to Recordings, Library, Tools, or Settings |
 
 ## Troubleshooting
 
@@ -265,22 +301,21 @@ loud before you publish it.
   folder next to the app.
 * **Cloud-only files** — files marked as OneDrive/macOS placeholders prompt
   before they are downloaded. Enable **Download OneDrive cloud-only files
-  automatically** to skip the prompt. The switch is on the Convert tab in both
-  Simple and Advanced settings.
-* **Wrong date parsed** — adjust the Auto Namer regex, or check the file's
-  modification time; unmatched names fall back to `mtime`.
+  automatically** to skip the prompt in **Manual conversion**.
+* **Wrong date parsed** — adjust the Recording Settings regex, or check the
+  file's modification time; unmatched names fall back to `mtime`.
 
 ## Files and logs
 
 Settings live in the app data folder (`settings.json`), the index in
-`lecture_index.sqlite3`, and logs in `logs/`. Use **Open log folder** in the app
-to inspect details of any failure. Diagnostics are written to the log file and
-mirrored to the in-app **Log** pane; the app does not write to a console.
+`lecture_index.sqlite3`, and logs in `logs/`. Use **Open logs folder** in the
+Log dock or Tools screen to inspect details of any failure. Diagnostics are
+written to the log file and mirrored to the in-app **Log** dock; the app does
+not write to a console.
 
 On Windows, launch `run_chapelsound.pyw` (or the installed GUI entry point) to
 avoid a console window. `run_chapelsound.py` remains available for terminals and
-PyInstaller builds, but it uses the same file/GUI logging. If the main window is
-shorter than its content, a scrollbar appears so no control is hidden off-screen.
+PyInstaller builds, but it uses the same file/GUI logging.
 
 This manual is also shipped as `docs/USER_MANUAL.md` and can be opened as HTML
 via **Help → Open Manual as HTML**, or saved anywhere with **Help → Save Manual

@@ -48,6 +48,16 @@ from chapelsound.transcriber import run_transcription_job
 
 
 class LibraryTabMixin:
+    # Keep the first view narrow enough to avoid horizontal scrolling on a
+    # 1080-wide window; everything else is available from the Columns menu.
+    DEFAULT_VISIBLE_COLUMNS = (
+        "rel_key",
+        "status",
+        "file_state",
+        "wav_size",
+        "notes",
+    )
+
     def _build_library_tab(self, parent: ttk.Frame) -> None:
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(2, weight=1)
@@ -87,7 +97,8 @@ class LibraryTabMixin:
         )
         self.status_combo.pack(side=tk.LEFT, padx=(4, 10))
         self.status_combo.bind(
-            "<<ComboboxSelected>>", lambda _e: self.refresh_index_table()
+            "<<ComboboxSelected>>",
+            lambda _e: self._reset_library_page_and_refresh(),
         )
         add_tooltip(self.status_combo, "Filter rows by conversion status.")
 
@@ -101,7 +112,8 @@ class LibraryTabMixin:
         )
         self.state_combo.pack(side=tk.LEFT, padx=(4, 10))
         self.state_combo.bind(
-            "<<ComboboxSelected>>", lambda _e: self.refresh_index_table()
+            "<<ComboboxSelected>>",
+            lambda _e: self._reset_library_page_and_refresh(),
         )
         add_tooltip(
             self.state_combo,
@@ -130,6 +142,33 @@ class LibraryTabMixin:
             command=self._on_current_folder_filter_changed,
         )
         self.current_folder_chk.pack(side=tk.LEFT)
+
+        self._column_vars: dict[str, tk.BooleanVar] = {}
+        saved_columns = self.settings.get("library_columns")
+        if not isinstance(saved_columns, list) or not saved_columns:
+            saved_columns = None
+        self.columns_btn = ttk.Menubutton(filter_row, text="Columns ▾")
+        columns_menu = tk.Menu(self.columns_btn, tearoff=False)
+        for col, text, _width, _anchor in self.COLUMN_DEFS:
+            if saved_columns is None:
+                visible = col in self.DEFAULT_VISIBLE_COLUMNS
+            else:
+                visible = col in saved_columns
+            if col == "wav_checksum":
+                visible = bool(self.show_sha_var.get())
+            self._column_vars[col] = tk.BooleanVar(value=visible)
+            columns_menu.add_checkbutton(
+                label=text,
+                variable=self._column_vars[col],
+                command=self._on_column_visibility_changed,
+            )
+        self.columns_btn.configure(menu=columns_menu)
+        self.columns_btn.pack(side=tk.RIGHT, padx=(0, 8))
+        add_tooltip(
+            self.columns_btn,
+            "Choose which columns are visible. Fewer columns avoid horizontal "
+            "scrolling on small screens.",
+        )
 
         self.clean_missing_btn = ttk.Button(
             filter_row,
@@ -205,20 +244,133 @@ class LibraryTabMixin:
         add_tree_cell_tooltip(self.tree, "notes")
         self._update_sha_column()
 
+        # Pagination footer: the index can hold thousands of rows, so the
+        # table only renders one page at a time.
+        self._library_page = 0
+        try:
+            self._library_page_size = max(
+                1, int(self.settings.get("library_page_size", 50))
+            )
+        except (TypeError, ValueError):
+            self._library_page_size = 50
+        self._library_total = 0
+        self._library_page_var = tk.StringVar(value="Showing 0 of 0")
+        self._library_page_size_var = tk.StringVar(
+            value=str(self._library_page_size)
+        )
+
+        footer = ttk.Frame(parent)
+        footer.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        ttk.Label(footer, textvariable=self._library_page_var).pack(
+            side=tk.LEFT
+        )
+        ttk.Label(footer, text="Page size:").pack(side=tk.LEFT, padx=(16, 4))
+        self.library_page_size_combo = ttk.Combobox(
+            footer,
+            textvariable=self._library_page_size_var,
+            values=("25", "50", "100", "250"),
+            width=5,
+            state="readonly",
+        )
+        self.library_page_size_combo.pack(side=tk.LEFT)
+        self.library_page_size_combo.bind(
+            "<<ComboboxSelected>>", self._on_library_page_size_changed
+        )
+
+        self.library_last_btn = ttk.Button(
+            footer, text="Last »", width=7, command=self._library_last_page
+        )
+        self.library_last_btn.pack(side=tk.RIGHT)
+        self.library_next_btn = ttk.Button(
+            footer, text="Next ›", width=7, command=self._library_next_page
+        )
+        self.library_next_btn.pack(side=tk.RIGHT, padx=(4, 0))
+        self.library_prev_btn = ttk.Button(
+            footer, text="‹ Prev", width=7, command=self._library_prev_page
+        )
+        self.library_prev_btn.pack(side=tk.RIGHT, padx=(4, 0))
+        self.library_first_btn = ttk.Button(
+            footer, text="« First", width=7, command=self._library_first_page
+        )
+        self.library_first_btn.pack(side=tk.RIGHT, padx=(4, 0))
+        self._update_library_footer(0, 0, 0)
+
+    def _max_library_page(self) -> int:
+        return max(0, (self._library_total - 1) // max(1, self._library_page_size))
+
+    def _update_library_footer(
+        self, total: int, start: int, page_count: int
+    ) -> None:
+        if not hasattr(self, "_library_page_var"):
+            return
+        if total == 0:
+            text = "Showing 0 of 0"
+        else:
+            first = start + 1
+            last = start + page_count
+            text = f"Showing {first}–{last} of {total}"
+        self._library_page_var.set(text)
+        has_prev = self._library_page > 0
+        has_next = self._library_page < self._max_library_page()
+        for button, enabled in (
+            (self.library_first_btn, has_prev),
+            (self.library_prev_btn, has_prev),
+            (self.library_next_btn, has_next),
+            (self.library_last_btn, has_next),
+        ):
+            with contextlib.suppress(tk.TclError):
+                button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
+
+    def _goto_library_page(self, page: int) -> None:
+        self._library_page = max(0, min(page, self._max_library_page()))
+        self.refresh_index_table()
+
+    def _library_first_page(self) -> None:
+        self._goto_library_page(0)
+
+    def _library_prev_page(self) -> None:
+        self._goto_library_page(self._library_page - 1)
+
+    def _library_next_page(self) -> None:
+        self._goto_library_page(self._library_page + 1)
+
+    def _library_last_page(self) -> None:
+        self._goto_library_page(self._max_library_page())
+
+    def _on_library_page_size_changed(self, _event: tk.Event | None = None) -> None:
+        try:
+            size = int(self._library_page_size_var.get())
+        except (TypeError, ValueError):
+            size = 50
+        self._library_page_size = max(1, size)
+        self._library_page = 0
+        self.refresh_index_table()
+        self._schedule_persist_settings()
+
     def _on_show_sha_changed(self) -> None:
-        self._update_sha_column()
+        if hasattr(self, "_column_vars"):
+            self._column_vars["wav_checksum"].set(bool(self.show_sha_var.get()))
+        self._apply_column_visibility()
         self._persist_settings()
 
-    def _update_sha_column(self) -> None:
-        if not hasattr(self, "tree"):
+    def _apply_column_visibility(self) -> None:
+        if not hasattr(self, "tree") or not hasattr(self, "_column_vars"):
             return
         columns = [c[0] for c in self.COLUMN_DEFS]
-        if self.show_sha_var.get():
-            display = columns
-        else:
-            display = [c for c in columns if c != "wav_checksum"]
+        display = [c for c in columns if self._column_vars[c].get()]
+        if not display:
+            display = ["rel_key"]
         with contextlib.suppress(tk.TclError):
             self.tree.configure(displaycolumns=display)
+
+    def _update_sha_column(self) -> None:
+        if hasattr(self, "_column_vars") and "wav_checksum" in self._column_vars:
+            self._column_vars["wav_checksum"].set(bool(self.show_sha_var.get()))
+        self._apply_column_visibility()
+
+    def _on_column_visibility_changed(self) -> None:
+        self._apply_column_visibility()
+        self._schedule_persist_settings()
 
     def _set_library_busy(self, busy: bool) -> None:
         state = tk.DISABLED if busy else tk.NORMAL
@@ -236,11 +388,16 @@ class LibraryTabMixin:
             self.status_combo.configure(state="disabled" if busy else "readonly")
             self.state_combo.configure(state="disabled" if busy else "readonly")
 
-    def _on_current_folder_filter_changed(self) -> None:
+    def _reset_library_page_and_refresh(self) -> None:
+        self._library_page = 0
         self.refresh_index_table()
+
+    def _on_current_folder_filter_changed(self) -> None:
+        self._reset_library_page_and_refresh()
         self._schedule_persist_settings()
 
     def _on_search_key_release(self, _event: tk.Event) -> None:
+        self._library_page = 0
         if self._search_after_id is not None:
             self.root.after_cancel(self._search_after_id)
         self._search_after_id = self.root.after(150, self.refresh_index_table)
@@ -250,7 +407,7 @@ class LibraryTabMixin:
         self.status_filter_var.set("All")
         self.state_filter_var.set("ALL")
         self.current_folder_only_var.set(False)
-        self.refresh_index_table()
+        self._reset_library_page_and_refresh()
 
     def _clean_missing_and_moved(self) -> None:
         if self.is_busy:
@@ -424,8 +581,9 @@ class LibraryTabMixin:
             self._sort_col = col
             self._sort_reverse = False
 
+        self._library_page = 0
         self._update_heading_indicators()
-        self._reposition_sorted_rows()
+        self.refresh_index_table()
         self._persist_settings()
 
     def _reposition_sorted_rows(self) -> None:
@@ -471,8 +629,17 @@ class LibraryTabMixin:
             key=lambda r: self._sort_key_for_row(r, self._sort_col),
             reverse=self._sort_reverse,
         )
+
+        self._library_total = len(rows)
+        page_size = max(1, self._library_page_size)
+        max_page = self._max_library_page()
+        if self._library_page > max_page:
+            self._library_page = max_page
+        start = self._library_page * page_size
+        page_rows = rows[start : start + page_size]
+
         self._row_cache.clear()
-        for r in rows:
+        for r in page_rows:
             iid = str(r["wav_path"])
             self._row_cache[iid] = r
             self.tree.insert(
@@ -482,6 +649,9 @@ class LibraryTabMixin:
                 values=self._row_to_tree_values(r),
                 tags=(self._determine_row_tag(r),),
             )
+        self._update_library_footer(
+            self._library_total, start, len(page_rows)
+        )
 
         restored = [iid for iid in selected if self.tree.exists(iid)]
         if restored:
@@ -504,11 +674,9 @@ class LibraryTabMixin:
             tag = self._determine_row_tag(r)
             if exists_in_tree:
                 self.tree.item(iid, values=values, tags=(tag,))
-            else:
+            elif len(self.tree.get_children()) < self._library_page_size:
                 self.tree.insert("", tk.END, iid=iid, values=values, tags=(tag,))
             self.empty_label.place_forget()
-            if self._sort_col != "rel_key":
-                self._schedule_reposition()
         elif exists_in_tree:
             self.tree.delete(iid)
             if not self.tree.get_children():
@@ -528,11 +696,30 @@ class LibraryTabMixin:
         return "break"
 
     def _on_f5_scan(self) -> None:
-        if not self.is_busy:
-            self.start_scan(deep_verify=False)
+        """Make F5 refresh whatever the current screen shows."""
+        if self.is_busy:
+            return
+        section = getattr(self, "_nav_section", "library")
+        if section == "recordings" and self.namer_workspace is not None:
+            self.namer_workspace.rescan()
+            return
+        if section == "convert":
+            with contextlib.suppress(Exception):
+                self._update_preflight_summary()
+            return
+        self.start_scan(deep_verify=False)
 
     def _on_ctrl_f_focus(self, _event: tk.Event) -> str:
-        self._select_tab("library")
+        """Focus the search/filter field that belongs to the current screen."""
+        section = getattr(self, "_nav_section", "library")
+        if section == "convert":
+            self.src_entry.focus_set()
+            self.src_entry.select_range(0, tk.END)
+            return "break"
+        if section == "recordings" and self.namer_workspace is not None:
+            self.namer_workspace.focus_set()
+            return "break"
+        self._select_section("library")
         self.search_entry.focus_set()
         self.search_entry.select_range(0, tk.END)
         return "break"

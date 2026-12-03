@@ -754,6 +754,8 @@ def default_settings() -> dict[str, object]:
         "selected_files": [],
         "sort_col": "rel_key",
         "sort_reverse": False,
+        "library_page_size": 50,
+        "library_columns": [],
         "current_folder_only": False,
         "window_geometry": "1080x760",
         "active_tab": "recordings",
@@ -817,12 +819,12 @@ def default_settings() -> dict[str, object]:
 
 
 def _validated_nav_section(data: dict[str, object]) -> str:
-    valid = {"recordings", "library", "tools", "settings"}
+    valid = {"recordings", "convert", "library", "tools", "settings"}
     saved = str(data.get("nav_section", "") or "")
     if saved in valid:
         return saved
     legacy = str(data.get("active_tab", "") or "")
-    if legacy in {"library", "settings"}:
+    if legacy in {"convert", "library", "settings"}:
         return legacy
     return "recordings"
 
@@ -965,6 +967,12 @@ def load_settings(settings_path: Path, logger: logging.Logger) -> dict[str, obje
             "selected_files": selected_files,
             "sort_col": sort_col,
             "sort_reverse": bool(data.get("sort_reverse", False)),
+            "library_page_size": _safe_int("library_page_size", 50, 1, 1000),
+            "library_columns": (
+                [str(col) for col in data["library_columns"] if isinstance(col, str)]
+                if isinstance(data.get("library_columns"), list)
+                else []
+            ),
             "current_folder_only": bool(data.get("current_folder_only", False)),
             "window_geometry": str(
                 data.get(

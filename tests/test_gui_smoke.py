@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from chapelsound.gui.app import LectureConverterApp
-from chapelsound.gui.manual import markdown_to_html
+from chapelsound.gui.manual import manual_headings, markdown_to_html
 from chapelsound.help_content import USER_MANUAL_MARKDOWN
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "src" / "chapelsound"
@@ -101,6 +101,13 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertIn("<h1>Title</h1>", html)
         self.assertIn("<strong>bold</strong>", html)
         self.assertIn("<li>one</li>", html)
+
+    def test_manual_headings_feed_the_table_of_contents(self) -> None:
+        headings = manual_headings(USER_MANUAL_MARKDOWN)
+        titles = [title for _level, title, _line in headings]
+        self.assertIn("Manual conversion", titles)
+        self.assertIn("Navigation and log dock", titles)
+        self.assertTrue(all(level >= 1 for level, _t, _l in headings))
 
 
 if __name__ == "__main__":

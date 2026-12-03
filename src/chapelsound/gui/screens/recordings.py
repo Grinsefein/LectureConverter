@@ -39,11 +39,6 @@ class RecordingsScreenMixin:
             text="Change source…",
             command=self._choose_recordings_source,
         ).pack(side=tk.RIGHT)
-        ttk.Button(
-            header,
-            text="Open source folder",
-            command=lambda: self._open_namer_dir("source_dir"),
-        ).pack(side=tk.RIGHT, padx=(0, 6))
 
         self.recordings_setup_card = ttk.LabelFrame(
             parent, text="Recording folders setup", padding=8

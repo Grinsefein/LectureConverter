@@ -13,6 +13,7 @@ from tkinter import ttk
 
 SECTION_LABELS: tuple[tuple[str, str], ...] = (
     ("recordings", "Recordings"),
+    ("convert", "Convert"),
     ("library", "Library"),
     ("tools", "Tools"),
     ("settings", "Settings"),

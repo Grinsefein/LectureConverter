@@ -32,6 +32,7 @@ class SeriesManagerDialog(tk.Toplevel):
         self.geometry("760x480")
         self.minsize(620, 380)
         self.transient(parent)
+        self.bind("<Escape>", lambda _event: self.destroy())
 
         self.db = db
         self.config = config

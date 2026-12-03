@@ -419,11 +419,13 @@ class LectureConverterApp(
         self.screen_host.rowconfigure(0, weight=1)
 
         self.recordings_screen = ttk.Frame(self.screen_host)
+        self.convert_screen = ttk.Frame(self.screen_host)
         self.library_tab = ttk.Frame(self.screen_host)
         self.tools_screen = ttk.Frame(self.screen_host)
         self.settings_tab = ttk.Frame(self.screen_host)
         self.screens = {
             "recordings": self.recordings_screen,
+            "convert": self.convert_screen,
             "library": self.library_tab,
             "tools": self.tools_screen,
             "settings": self.settings_tab,
@@ -432,9 +434,11 @@ class LectureConverterApp(
             frame.grid(row=0, column=0, sticky="nsew")
 
         self._build_recordings_screen(self.recordings_screen)
+        self._build_convert_tab(self.convert_screen)
         self._build_library_tab(self.library_tab)
         self._build_tools_screen(self.tools_screen)
         self._build_settings_tab(self.settings_tab)
+        self._initialise_convert_controls()
 
         self.status_bar = StatusBar(
             outer, on_cancel=self.cancel_job, on_toggle_log=self._toggle_log_dock
@@ -497,18 +501,23 @@ class LectureConverterApp(
             command=lambda: self._select_section("recordings"),
         )
         view_menu.add_command(
-            label="Library",
+            label="Convert",
             accelerator="Ctrl+2",
+            command=lambda: self._select_section("convert"),
+        )
+        view_menu.add_command(
+            label="Library",
+            accelerator="Ctrl+3",
             command=lambda: self._select_section("library"),
         )
         view_menu.add_command(
             label="Tools",
-            accelerator="Ctrl+3",
+            accelerator="Ctrl+4",
             command=lambda: self._select_section("tools"),
         )
         view_menu.add_command(
             label="Settings",
-            accelerator="Ctrl+4",
+            accelerator="Ctrl+5",
             command=lambda: self._select_section("settings"),
         )
         view_menu.add_separator()
@@ -593,7 +602,7 @@ class LectureConverterApp(
         self.root.bind(
             "<Control-Shift-C>", lambda _e: self._open_manual_conversion()
         )
-        sections = ("recordings", "library", "tools", "settings")
+        sections = ("recordings", "convert", "library", "tools", "settings")
         for index, name in enumerate(sections):
             self.root.bind(
                 f"<Control-Key-{index + 1}>",
@@ -601,12 +610,12 @@ class LectureConverterApp(
             )
 
     def _initial_nav_section(self) -> str:
-        valid = {"recordings", "library", "tools", "settings"}
+        valid = {"recordings", "convert", "library", "tools", "settings"}
         saved = str(self.settings.get("nav_section", "") or "")
         if saved in valid:
             return saved
         legacy = str(self.settings.get("active_tab", ""))
-        if legacy in {"library", "settings"}:
+        if legacy in {"convert", "library", "settings"}:
             return legacy
         return "recordings"
 
@@ -643,7 +652,7 @@ class LectureConverterApp(
         if self._nav_section == "recordings" and self.namer_workspace is not None:
             self.namer_workspace.run_pipeline()
             return
-        if self._manual_dialog is not None and self._manual_dialog.winfo_exists():
+        if self._nav_section == "convert":
             self.start_conversion()
 
     def _on_job_snapshot(self, snap: JobSnapshot) -> None:
@@ -760,22 +769,21 @@ class LectureConverterApp(
         NamerSettingsDialog(self.root, self.settings, _on_saved)
 
     def _open_manual_conversion(self) -> None:
-        if (
-            self._manual_dialog is not None
-            and self._manual_dialog.winfo_exists()
-        ):
-            self._manual_dialog.deiconify()
-            self._manual_dialog.lift()
-            self._manual_dialog.focus_set()
-            return
-        self._manual_dialog = ManualConversionDialog(self)
+        """Open the converter as a first-class screen instead of a modal dialog."""
+        self._select_section("convert")
+        with contextlib.suppress(Exception):
+            self.src_entry.focus_set()
 
     def _manual_conversion_for_paths(
         self, paths: list[Path], force: bool = False
     ) -> None:
-        self._open_manual_conversion()
-        if self._manual_dialog is not None:
-            self._manual_dialog.preload(paths, force=force)
+        self._select_section("convert")
+        self.selected_wav_files = list(paths)
+        self.target_mode_var.set("files")
+        self.source_path_var.set(self._selected_files_summary())
+        self.force_reconvert_var.set(force)
+        with contextlib.suppress(Exception):
+            self._on_target_mode_changed()
 
     def _open_series_manager(self) -> None:
         if self.namer_workspace is not None:
@@ -1299,7 +1307,14 @@ class LectureConverterApp(
                 start_btn.configure(state=state)
 
     def _on_escape(self, _event: tk.Event | None = None) -> None:
-        if self.is_busy:
+        # Esc must never silently destroy a running job: ask first.
+        if not self.is_busy:
+            return
+        if messagebox.askyesno(
+            "Cancel running job",
+            "A job is still running. Cancel it?",
+            parent=self.root,
+        ):
             self.cancel_job()
 
     def _handle_ui_exception(
@@ -1391,6 +1406,12 @@ class LectureConverterApp(
             "selected_files": [str(p) for p in self.selected_wav_files],
             "sort_col": self._sort_col,
             "sort_reverse": self._sort_reverse,
+            "library_page_size": getattr(self, "_library_page_size", 50),
+            "library_columns": [
+                col
+                for col, var in getattr(self, "_column_vars", {}).items()
+                if var.get()
+            ],
             "current_folder_only": bool(self.current_folder_only_var.get()),
             "simple_geometry": self._simple_geometry,
             "advanced_geometry": self._advanced_geometry,

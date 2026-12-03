@@ -140,7 +140,7 @@ class _InspectionRowWidgets:
             self.old_cell,
             textvariable=self.old_var,
             state="readonly",
-            width=28,
+            width=24,
         )
         self.old_entry.grid(row=0, column=0, sticky="ew")
         if flags:
@@ -151,7 +151,7 @@ class _InspectionRowWidgets:
 
         self.new_name_var = tk.StringVar(value=planned.edited_rel_path)
         self.new_name_entry = ttk.Entry(
-            table_parent, textvariable=self.new_name_var, width=40
+            table_parent, textvariable=self.new_name_var, width=34
         )
         self.new_name_entry.grid(
             row=grid_row, column=1, sticky="ew", padx=(0, 6), pady=3
@@ -288,7 +288,7 @@ class _InspectionRowWidgets:
                 self.options_frame,
                 textvariable=self.series_var,
                 values=self.available_series,
-                width=18,
+                width=14,
             )
             series_cb.pack(side=tk.LEFT, padx=(0, 6))
             add_tooltip(
@@ -311,7 +311,7 @@ class _InspectionRowWidgets:
 
             ttk.Label(self.options_frame, text="Desc:").pack(side=tk.LEFT, padx=(0, 3))
             desc_entry = ttk.Entry(
-                self.options_frame, textvariable=self.desc_var, width=16
+                self.options_frame, textvariable=self.desc_var, width=12
             )
             desc_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
             desc_entry.bind(
@@ -320,7 +320,7 @@ class _InspectionRowWidgets:
         elif rec_type == "S":
             ttk.Label(self.options_frame, text="Desc:").pack(side=tk.LEFT, padx=(0, 3))
             desc_entry = ttk.Entry(
-                self.options_frame, textvariable=self.desc_var, width=26
+                self.options_frame, textvariable=self.desc_var, width=20
             )
             desc_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
             desc_entry.bind(
@@ -329,7 +329,7 @@ class _InspectionRowWidgets:
         elif rec_type == "T":
             ttk.Label(self.options_frame, text="Name:").pack(side=tk.LEFT, padx=(0, 3))
             name_entry = ttk.Entry(
-                self.options_frame, textvariable=self.testimony_name_var, width=16
+                self.options_frame, textvariable=self.testimony_name_var, width=14
             )
             name_entry.pack(side=tk.LEFT, padx=(0, 8))
             name_entry.bind(
@@ -363,7 +363,7 @@ class _InspectionRowWidgets:
             "normal pipeline until the mark is cleared.",
         )
         note_entry = ttk.Entry(
-            self.options_frame, textvariable=self.edit_note_var, width=14
+            self.options_frame, textvariable=self.edit_note_var, width=10
         )
         note_entry.pack(side=tk.LEFT, padx=(4, 0))
         add_tooltip(
@@ -383,7 +383,7 @@ class _InspectionRowWidgets:
 class NamerWorkspace(ttk.Frame):
     """Embeddable inspection workspace for reviewing and executing an Auto Namer batch."""
 
-    COL_MIN_WIDTHS: tuple[int, ...] = (220, 320, 28, 28, 28, 28, 115, 380)
+    COL_MIN_WIDTHS: tuple[int, ...] = (190, 280, 26, 26, 26, 26, 95, 330)
     COL_WEIGHTS: tuple[int, ...] = (1, 2, 0, 0, 0, 0, 0, 2)
 
     def __init__(
@@ -552,27 +552,49 @@ class NamerWorkspace(ttk.Frame):
         ttk.Label(toolbar, textvariable=self.source_label_var).pack(
             side=tk.LEFT, fill=tk.X, expand=True
         )
-        self.expire_btn = ttk.Button(
-            toolbar,
-            text="Expire Public Testimonies",
+        self.more_btn = ttk.Menubutton(toolbar, text="More ▾")
+        more_menu = tk.Menu(self.more_btn, tearoff=False)
+        more_menu.add_command(
+            label="Open recordings folder",
+            command=lambda: self._open_named_dir("recordings_dir"),
+        )
+        more_menu.add_command(
+            label="Open testimony folder",
+            command=lambda: self._open_named_dir("testimony_dir"),
+        )
+        more_menu.add_command(
+            label="Open testimony archive",
+            command=lambda: self._open_named_dir("testimony_archive_dir"),
+        )
+        more_menu.add_separator()
+        more_menu.add_command(
+            label="Manage series…", command=self._open_series_manager
+        )
+        more_menu.add_command(
+            label="Check audio levels…", command=self._check_audio_levels
+        )
+        more_menu.add_command(
+            label="Expire public testimonies…",
             command=self._expire_testimonies_now,
         )
-        self.expire_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        more_menu.add_separator()
+        more_menu.add_command(
+            label="Eject source drive", command=self._eject_source
+        )
+        self.more_btn.configure(menu=more_menu)
+        self.more_btn.pack(side=tk.RIGHT, padx=(6, 0))
+
         self.settings_btn = ttk.Button(
             toolbar, text="Recording Settings…", command=self._open_settings
         )
         self.settings_btn.pack(side=tk.RIGHT, padx=(6, 0))
         self.rescan_btn = ttk.Button(toolbar, text="Rescan", command=self.rescan)
         self.rescan_btn.pack(side=tk.RIGHT)
-        self.levels_btn = ttk.Button(
-            toolbar, text="Check Audio Levels…", command=self._check_audio_levels
-        )
-        self.levels_btn.pack(side=tk.RIGHT, padx=(0, 6))
 
         add_tooltip(
-            self.expire_btn,
-            "Preview and then delete public testimonies older than the configured "
-            "age. A file is only removed when a verified archive copy exists.",
+            self.more_btn,
+            "Open folders, manage series, check audio levels, expire testimonies, "
+            "or eject the source drive.",
         )
         add_tooltip(
             self.settings_btn,
@@ -583,61 +605,6 @@ class NamerWorkspace(ttk.Frame):
             self.rescan_btn,
             "Re-read the source folder and rebuild the plan.",
         )
-        add_tooltip(
-            self.levels_btn,
-            "Measure LUFS and true peak for the planned recordings. Use it to spot "
-            "quiet/loud outliers before copying; files are only read.",
-        )
-
-        dir_bar = ttk.Frame(outer)
-        dir_bar.pack(fill=tk.X, pady=(0, 6))
-        ttk.Label(dir_bar, text="Open:").pack(side=tk.LEFT, padx=(0, 6))
-        self.open_recordings_btn = ttk.Button(
-            dir_bar,
-            text="Recordings",
-            command=lambda: self._open_named_dir("recordings_dir"),
-        )
-        self.open_recordings_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self.open_testimony_btn = ttk.Button(
-            dir_bar,
-            text="Testimony",
-            command=lambda: self._open_named_dir("testimony_dir"),
-        )
-        self.open_testimony_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self.open_archive_btn = ttk.Button(
-            dir_bar,
-            text="Testimony Archive",
-            command=lambda: self._open_named_dir("testimony_archive_dir"),
-        )
-        self.open_archive_btn.pack(side=tk.LEFT)
-        self.series_btn = ttk.Button(
-            dir_bar, text="Manage Series…", command=self._open_series_manager
-        )
-        self.series_btn.pack(side=tk.RIGHT, padx=(0, 6))
-        add_tooltip(
-            self.series_btn,
-            "Edit week-to-series mappings and cascade series renames across files and tags.",
-        )
-        self.eject_btn = ttk.Button(
-            dir_bar, text="Eject Source", command=self._eject_source
-        )
-        self.eject_btn.pack(side=tk.RIGHT)
-        add_tooltip(
-            self.eject_btn,
-            "Unmount/eject the source drive after confirming all files are copied.",
-        )
-        add_tooltip(
-            self.open_recordings_btn,
-            "Open the root recordings folder where lectures and Sunday services are organised.",
-        )
-        add_tooltip(
-            self.open_testimony_btn,
-            "Open the public testimony folder (files expire after the retention period).",
-        )
-        add_tooltip(
-            self.open_archive_btn,
-            "Open the permanent testimony archive folder.",
-        )
 
         self.banner_label = ttk.Label(
             outer,
@@ -645,6 +612,14 @@ class NamerWorkspace(ttk.Frame):
             wraplength=1160,
         )
         self.banner_label.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Label(
+            outer,
+            text=(
+                "Type:  L = Lecture   ·   T = Testimony   ·   "
+                "S = Sunday service   ·   D = Unused / ignore"
+            ),
+        ).pack(fill=tk.X, pady=(0, 4))
 
         table_box = ttk.LabelFrame(outer, text="Planned Recordings", padding=4)
         table_box.pack(fill=tk.BOTH, expand=True)
@@ -884,7 +859,7 @@ class NamerWorkspace(ttk.Frame):
             self.logger,
             on_changed=self.rescan,
         )
-        self._series_dialog.grab_set()
+        self._series_dialog.lift()
 
     def _eject_source(self) -> None:
         if self._is_executing:
@@ -1327,7 +1302,7 @@ class NamerWorkspace(ttk.Frame):
         state = tk.DISABLED if running else tk.NORMAL
         self.rescan_btn.configure(state=state)
         self.settings_btn.configure(state=state)
-        self.expire_btn.configure(state=state)
+        self.more_btn.configure(state=state)
         self.delete_sources_chk.configure(state=state)
         self.archive_after_copy_chk.configure(state=state)
         if self._on_close_cb is not None:

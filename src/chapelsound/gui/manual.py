@@ -167,30 +167,77 @@ def open_manual_in_browser() -> None:
     webbrowser.open(target.as_uri())
 
 
+def manual_headings(markdown_text: str) -> list[tuple[int, str, str]]:
+    """Return ``(level, title, source_line)`` for every heading in the manual."""
+    headings: list[tuple[int, str, str]] = []
+    for raw in markdown_text.splitlines():
+        line = raw.rstrip()
+        if not line.startswith("#"):
+            continue
+        level = len(line) - len(line.lstrip("#"))
+        title = line[level:].strip()
+        if title:
+            headings.append((level, title, line))
+    return headings
+
+
 class ManualDialog(tk.Toplevel):
-    """Scrollable in-app viewer for the user manual."""
+    """Navigable in-app viewer for the user manual."""
 
     def __init__(self, parent: tk.Misc) -> None:
         super().__init__(parent)
         self.title("ChapelSound User Manual")
-        self.geometry("900x700")
-        self.minsize(560, 420)
+        self.geometry("980x720")
+        self.minsize(620, 420)
+
+        self._heading_by_iid: dict[str, tuple[str, str]] = {}
+        self._search_status_var = tk.StringVar(value="")
 
         frame = ttk.Frame(self, padding=10)
         frame.pack(fill=tk.BOTH, expand=True)
 
         toolbar = ttk.Frame(frame)
         toolbar.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(
-            toolbar,
-            text="User Manual — press Esc to close",
-        ).pack(side=tk.LEFT)
+        ttk.Label(toolbar, text="Search:").pack(side=tk.LEFT)
+        self._search_var = tk.StringVar(value="")
+        search_entry = ttk.Entry(
+            toolbar, textvariable=self._search_var, width=24
+        )
+        search_entry.pack(side=tk.LEFT, padx=(4, 4))
+        search_entry.bind("<Return>", lambda _e: self._find_next())
+        ttk.Button(toolbar, text="Find next", command=self._find_next).pack(
+            side=tk.LEFT
+        )
+        ttk.Label(toolbar, textvariable=self._search_status_var).pack(
+            side=tk.LEFT, padx=(10, 0)
+        )
         ttk.Button(
             toolbar, text="Open in Browser", command=open_manual_in_browser
         ).pack(side=tk.RIGHT)
+        self._search_entry = search_entry
 
-        text_frame = ttk.Frame(frame)
-        text_frame.pack(fill=tk.BOTH, expand=True)
+        paned = ttk.PanedWindow(frame, orient=tk.HORIZONTAL)
+        paned.pack(fill=tk.BOTH, expand=True)
+
+        nav_frame = ttk.Frame(paned, padding=(0, 0, 8, 0))
+        nav_frame.columnconfigure(0, weight=1)
+        nav_frame.rowconfigure(1, weight=1)
+        ttk.Label(nav_frame, text="Contents").grid(
+            row=0, column=0, sticky="w", pady=(0, 4)
+        )
+        self._toc = ttk.Treeview(
+            nav_frame, show="tree", selectmode="browse", height=20
+        )
+        toc_scroll = ttk.Scrollbar(
+            nav_frame, orient=tk.VERTICAL, command=self._toc.yview
+        )
+        self._toc.configure(yscrollcommand=toc_scroll.set)
+        self._toc.grid(row=1, column=0, sticky="nsew")
+        toc_scroll.grid(row=1, column=1, sticky="ns")
+        self._toc.bind("<<TreeviewSelect>>", self._on_toc_select)
+        paned.add(nav_frame)
+
+        text_frame = ttk.Frame(paned)
         scrollbar = ttk.Scrollbar(text_frame, orient=tk.VERTICAL)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         viewer = tk.Text(
@@ -205,8 +252,80 @@ class ManualDialog(tk.Toplevel):
         scrollbar.configure(command=viewer.yview)
         viewer.insert("1.0", USER_MANUAL_MARKDOWN)
         viewer.configure(state=tk.DISABLED)
+        self.viewer = viewer
+        paned.add(text_frame)
 
+        self._populate_toc()
         self.bind("<Escape>", lambda _event: self.destroy())
+        self.bind("<Control-f>", lambda _event: self._focus_search())
+        self.bind("<Control-F>", lambda _event: self._focus_search())
         self.transient(parent)
         self.lift()
         self.focus_set()
+
+    def _populate_toc(self) -> None:
+        stack: list[tuple[int, str]] = []
+        for idx, (level, title, line) in enumerate(
+            manual_headings(USER_MANUAL_MARKDOWN)
+        ):
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            parent = stack[-1][1] if stack else ""
+            iid = f"heading-{idx}"
+            self._toc.insert(
+                parent,
+                "end",
+                iid=iid,
+                text=title,
+                open=level <= 2,
+            )
+            stack.append((level, iid))
+            self._heading_by_iid[iid] = (title, line)
+        roots = self._toc.get_children("")
+        if roots:
+            self._toc.selection_set(roots[0])
+            self._toc.focus(roots[0])
+
+    def _focus_search(self) -> str:
+        self._search_entry.focus_set()
+        self._search_entry.select_range(0, tk.END)
+        return "break"
+
+    def _on_toc_select(self, _event: tk.Event | None = None) -> None:
+        selection = self._toc.selection()
+        if not selection:
+            return
+        title, line = self._heading_by_iid.get(selection[0], ("", ""))
+        if not line:
+            return
+        index = self.viewer.search(line, "1.0", tk.END)
+        if not index and title:
+            index = self.viewer.search(title, "1.0", tk.END)
+        if index:
+            self.viewer.see(index)
+            self.viewer.mark_set(tk.INSERT, index)
+
+    def _find_next(self) -> None:
+        needle = self._search_var.get().strip()
+        if not needle:
+            self._search_status_var.set("Type something to find.")
+            return
+        start = self.viewer.index(tk.INSERT)
+        index = self.viewer.search(
+            needle, f"{start}+1c", tk.END, nocase=True
+        )
+        wrapped = False
+        if not index:
+            index = self.viewer.search(needle, "1.0", tk.END, nocase=True)
+            wrapped = True
+        if not index:
+            self._search_status_var.set(f"No match for {needle!r}.")
+            return
+        end = f"{index}+{len(needle)}c"
+        self.viewer.tag_remove(tk.SEL, "1.0", tk.END)
+        self.viewer.tag_add(tk.SEL, index, end)
+        self.viewer.mark_set(tk.INSERT, end)
+        self.viewer.see(index)
+        self._search_status_var.set(
+            "Wrapped to the top." if wrapped else "Match found."
+        )

@@ -31,34 +31,39 @@ and writes ID3 tags.
 
 To convert individual files or folders outside the weekly Recordings workflow:
 
-1. Open **Tools → Manual conversion…** (or press **Ctrl+Shift+C**, or right-click
-   files in **Library** and choose **Convert Selected File(s)**).
+1. Open the **Convert** screen in the left sidebar (or press **Ctrl+Shift+C**,
+   or right-click files in **Library** and choose **Convert Selected File(s)**).
 2. Click **Choose…** and pick audio files (`.wav` or `.flac`) or a folder.
 3. By default, outputs are written next to each source file using standard
    speech MP3 + FLAC archive settings. Turn on **Advanced settings** when you
    need presets, other formats, quality, custom naming patterns, or metadata
    options.
-4. Click **Start** (or **Ctrl+Enter**). If you close the dialog while a job is
-   running and choose to keep it running, progress remains visible in the
-   global status bar.
+4. Click **Start** (or **Ctrl+Enter**). Progress remains visible in the global
+   status bar, and you can switch to another screen while the job runs.
 
 ## Navigation and log dock
 
-The left sidebar switches between the four main screens:
+The left sidebar switches between the five main screens:
 
 - **Recordings** — state-driven home screen with source status, setup card
   (when folders are missing), plan summary, inline inspection table, and
-  pipeline controls.
+  pipeline controls. Secondary actions (open folders, series manager, audio
+  levels, testimony expiry, eject) live under **More ▾**.
+- **Convert** — the full converter, now a normal screen instead of a pop-up
+  dialog. Choose a file or folder, adjust advanced settings if needed, and
+  start the job without leaving the main window.
 - **Library** — every file the app has indexed, with plain-text statuses,
-  filters, search, and right-click actions. The SHA-256 column is hidden unless
-  you enable it in Settings.
-- **Tools** — utility cards for **Manual conversion**, **Recording settings**,
-  **Series manager**, **Audio content checker**, **Metadata & sets**,
-  **Transcription**, **Testimony retention**, **Background monitor**, and
-  **Logs and help**.
+  filters, search, and right-click actions. Pages show 25–250 rows at a time
+  with a **Showing X–Y of Z** footer. The SHA-256 column is hidden unless you
+  enable it in Settings.
+- **Tools** — utility cards for **Converter** (opens the Convert screen),
+  **Recording settings**, **Series manager**, **Audio content checker**,
+  **Metadata & sets**, **Transcription**, **Testimony retention**,
+  **Background monitor**, and **Logs and help**.
 - **Settings** — Library/appearance options (SHA-256 column, completion pop-up),
   Recording workflow (auto-scan, auto-refresh, opt-in auto-run), Background
   monitor, Safety (delete confirmation, preflight summary), and Logs and help.
+  The tab scrolls so nothing is clipped on small screens.
 
 The persistent **Log** is a collapsible bottom dock accessible from any screen
 via the **Log** button in the status bar, **View → Toggle Log Dock**, or
@@ -278,20 +283,20 @@ loud before you publish it.
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+Enter | Run pipeline (Recordings) or start conversion (Manual conversion) |
-| Esc | Cancel the running job / close dialog |
+| Ctrl+Enter | Run pipeline (Recordings) or start conversion (Convert) |
+| Esc | Close a dialog, or confirm cancelling a running job |
 | F1 | Open this manual |
-| F5 | Rescan the source folder |
-| Ctrl+F | Focus the search box |
-| Ctrl+A | Select all index rows |
+| F5 | Refresh the current screen (rescan source / library) |
+| Ctrl+F | Focus the current screen's search or source field |
+| Ctrl+A | Select all rows on the current Library page |
 | Delete | Remove selected index rows |
 | Ctrl+O | Choose source files |
 | Ctrl+Shift+O | Choose a source folder |
-| Ctrl+Shift+C | Open Manual conversion |
+| Ctrl+Shift+C | Open the Convert screen |
 | Ctrl+L | Open the Audio Content Checker |
 | Ctrl+, | Open Settings |
 | Ctrl+` | Toggle the Log dock |
-| Ctrl+1 … Ctrl+4 | Jump to Recordings, Library, Tools, or Settings |
+| Ctrl+1 … Ctrl+5 | Jump to Recordings, Convert, Library, Tools, or Settings |
 
 ## Troubleshooting
 

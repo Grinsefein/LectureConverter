@@ -29,15 +29,17 @@ class TestRecordingSettings(unittest.TestCase):
         self.assertFalse(defaults["recordings_delete_sources"])
         self.assertTrue(defaults["recordings_build_archive"])
         self.assertFalse(defaults["log_dock_open"])
+        self.assertEqual(defaults["library_page_size"], 50)
+        self.assertEqual(defaults["library_columns"], [])
         self.assertNotIn("theme", defaults)
 
-    def test_old_convert_tab_migrates_to_recordings(self) -> None:
+    def test_old_convert_tab_migrates_to_convert_screen(self) -> None:
         self.path.write_text(
             json.dumps({"active_tab": "convert", "theme": "dark"}),
             encoding="utf-8",
         )
         settings = load_settings(self.path, self.logger)
-        self.assertEqual(settings["nav_section"], "recordings")
+        self.assertEqual(settings["nav_section"], "convert")
         self.assertNotIn("theme", settings)
 
     def test_old_library_and_settings_tabs_migrate(self) -> None:
@@ -64,6 +66,18 @@ class TestRecordingSettings(unittest.TestCase):
         self.assertEqual(loaded["nav_section"], "tools")
         self.assertTrue(loaded["recordings_auto_run"])
         self.assertTrue(loaded["log_dock_open"])
+
+    def test_library_page_size_and_columns_round_trip(self) -> None:
+        settings = default_settings()
+        settings["library_page_size"] = 100
+        settings["library_columns"] = ["rel_key", "status", "notes"]
+        save_settings(self.path, settings, self.logger)
+
+        loaded = load_settings(self.path, self.logger)
+        self.assertEqual(loaded["library_page_size"], 100)
+        self.assertEqual(
+            loaded["library_columns"], ["rel_key", "status", "notes"]
+        )
 
 
 if __name__ == "__main__":

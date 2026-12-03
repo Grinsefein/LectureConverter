@@ -432,7 +432,7 @@ class NamerSettingsDialog(tk.Toplevel):
         save_btn.pack(side=tk.RIGHT, padx=(0, 8))
         add_tooltip(save_btn, "Validate and save these recording settings.")
 
-        self.grab_set()
+        self.bind("<Escape>", lambda _event: self.destroy())
         self.focus_set()
 
     def _populate_slot_rows(self, slots: list[dict[str, object]]) -> None:

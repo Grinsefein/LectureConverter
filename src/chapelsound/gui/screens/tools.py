@@ -22,10 +22,10 @@ class ToolsScreenMixin:
 
         cards = (
             (
-                "Manual conversion",
-                "Convert individual files or whole folders without the Auto Namer.",
+                "Converter",
+                "Open the Convert screen for individual files, whole folders, or batches.",
                 self._open_manual_conversion,
-                "Manual conversion…",
+                "Open Convert",
             ),
             (
                 "Recording settings",
